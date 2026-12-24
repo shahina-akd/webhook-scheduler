@@ -1,4 +1,4 @@
-"""Starts the whole system with demo settings, and reports on it at /stats.
+"""Starts the whole system with demo settings, and shows it on a local page.
 
 Run with: python -m tools.control_room
 Stop with Ctrl-C, which also stops every process it started.
@@ -66,7 +66,7 @@ def main():
         try:
             supervisor.start()
             load.start()
-            print(f"control room on http://127.0.0.1:{PORT}/stats", flush=True)
+            print(f"control room on http://127.0.0.1:{PORT}", flush=True)
             uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
         finally:
             supervisor.stop()

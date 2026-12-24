@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Webhook scheduler control room</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Webhook scheduler control room</h1>
+    <p id="settings"></p>
+  </header>
+
+  <p id="banner" role="alert" hidden></p>
+  <p id="starting" role="status">Starting workers</p>
+
+  <main id="content" hidden>
+    <section aria-label="Totals">
+      <dl id="totals">
+        <div><dt>Accepted</dt><dd id="accepted"></dd></div>
+        <div><dt>Delivered</dt><dd id="delivered"></dd></div>
+        <div><dt>Waiting</dt><dd id="waiting"></dd></div>
+        <div><dt>Needs review</dt><dd id="needs_review"></dd></div>
+        <div><dt>Dead</dt><dd id="dead"></dd></div>
+        <div><dt>Lost</dt><dd id="lost"></dd><dd id="lost-status" class="status"></dd></div>
+      </dl>
+      <p class="note">Duplicates received: <span id="duplicates"></span>. Expected after a
+        crash, because delivery is at-least-once.</p>
+    </section>
+
+    <section aria-labelledby="workers-title">
+      <h2 id="workers-title">Workers</h2>
+      <p id="no-workers" class="note" hidden>No workers running. Jobs wait until one restarts.</p>
+      <div id="workers" class="cards"></div>
+    </section>
+
+    <section aria-labelledby="endpoints-title">
+      <h2 id="endpoints-title">Endpoints</h2>
+      <div id="endpoints" class="cards"></div>
+    </section>
+
+    <section aria-labelledby="events-title">
+      <h2 id="events-title">Events</h2>
+      <ol id="events"></ol>
+      <p id="no-events" class="note">Nothing unusual yet. Ordinary deliveries are not listed.</p>
+    </section>
+  </main>
+
+  <template id="card">
+    <article class="card">
+      <header><h3></h3><span class="status"></span></header>
+      <ul></ul>
+      <p class="note"></p>
+    </article>
+  </template>
+</body>
+</html>

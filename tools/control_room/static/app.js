@@ -1,0 +1,190 @@
+// Asks the control room for /stats once a second and shows the answer.
+//
+// All text goes in through textContent, because errors come from outside.
+
+const POLL_MS = 1000;
+const TIMEOUT_MS = 3000;
+
+// The server's time when the last answer arrived, and how long this page had been open
+// then. Together they give the server's time at any moment, without using the browser's
+// own clock, which may be wrong.
+let serverTime = 0;
+let answeredAt = 0;
+
+const byId = (id) => document.getElementById(id);
+const serverNow = () => serverTime + (performance.now() - answeredAt);
+
+function element(tag, text, className = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  return node;
+}
+
+// --- Polling ---
+
+async function poll() {
+  try {
+    const response = await fetch("/stats", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`/stats returned ${response.status}`);
+    const stats = await response.json();
+    serverTime = Date.parse(stats.now);
+    answeredAt = performance.now();
+    render(stats);
+    setConnected(true);
+  } catch (error) {
+    console.error(error);
+    setConnected(false);
+  }
+  setTimeout(poll, POLL_MS);
+}
+
+function setConnected(connected) {
+  // The class dims the old numbers and stops the countdowns, so they never look live.
+  document.body.classList.toggle("disconnected", !connected);
+  byId("banner").hidden = connected;
+  // Set only on a change, or a screen reader would announce it every second.
+  const text = connected ? "" : "Lost contact with the control room. These numbers are old.";
+  if (byId("banner").textContent !== text) byId("banner").textContent = text;
+}
+
+// --- Countdowns ---
+
+// A timer is an element with the server time it counts to or from. The text is updated
+// between polls, so it moves smoothly.
+function timer(kind, time, before = "", after = "") {
+  const node = element("span", "", "timer");
+  Object.assign(node.dataset, { kind, time, before, after });
+  updateTimer(node);
+  return node;
+}
+
+function updateTimer(node) {
+  const { kind, time, before, after } = node.dataset;
+  const ms = kind === "until" ? time - serverNow() : serverNow() - time;
+  node.textContent = kind === "until" && ms <= 0
+    ? after
+    : `${before}${(Math.max(0, ms) / 1000).toFixed(1)} s`;
+}
+
+setInterval(() => {
+  if (document.body.classList.contains("disconnected")) return;
+  document.querySelectorAll(".timer").forEach(updateTimer);
+}, 100);
+
+// --- Rendering ---
+
+function render(stats) {
+  // Until the first job is accepted there is nothing to show but zeros.
+  const started = stats.totals.accepted > 0;
+  byId("starting").hidden = started;
+  byId("content").hidden = !started;
+  byId("settings").textContent = `Demo settings: ${stats.lease_seconds} s lease`;
+
+  for (const [name, value] of Object.entries(stats.totals)) {
+    byId(name).textContent = value.toLocaleString("en");
+  }
+  const lost = stats.totals.lost > 0;
+  setStatus(byId("lost-status"), lost ? "bad" : "good", lost ? "Jobs are missing" : "All accounted for");
+
+  byId("no-workers").hidden = stats.workers.some((w) => w.state === "running");
+  stats.workers.forEach(renderWorker);
+  stats.endpoints.forEach(renderEndpoint);
+  byId("events").replaceChildren(...stats.events.map(eventRow));
+  byId("no-events").hidden = stats.events.length > 0;
+}
+
+const ICONS = { good: "●", warning: "▲", bad: "✕", neutral: "○" };
+
+function setStatus(node, tone, word) {
+  const icon = element("span", ICONS[tone], `icon ${tone}`);
+  icon.setAttribute("aria-hidden", "true");
+  node.replaceChildren(icon, word);
+}
+
+// Cards are created once and then updated, so they stay the same elements.
+function findCard(list, key, title) {
+  const id = `${list}-${key}`;
+  if (!byId(id)) {
+    const card = byId("card").content.firstElementChild.cloneNode(true);
+    card.id = id;
+    card.querySelector("h3").textContent = title;
+    byId(list).append(card);
+  }
+  return byId(id);
+}
+
+const WORKER_STATES = { running: ["good", "Running"], crashed: ["bad", "Crashed"] };
+
+function renderWorker(worker) {
+  const card = findCard("workers", worker.n, `Worker ${worker.n}`);
+  setStatus(card.querySelector(".status"), ...WORKER_STATES[worker.state]);
+
+  const crashed = worker.state === "crashed";
+  const rows = worker.jobs.map((job) => jobRow(job, crashed || job.from_previous_process));
+  if (!rows.length) rows.push(element("li", crashed ? "No jobs left behind" : "Idle", "quiet"));
+  card.querySelector("ul").replaceChildren(...rows);
+
+  card.querySelector(".note").replaceChildren(
+    ...(crashed
+      ? [timer("until", serverTime + worker.restarts_in * 1000, "Restarting in ", "Restarting")]
+      : []),
+  );
+}
+
+// An abandoned job's process is gone. The job waits for its lease to end.
+function jobRow(job, abandoned) {
+  const row = element("li", "");
+  row.append(element("code", job.id.slice(0, 4)), element("span", job.endpoint));
+  if (job.attempt > 1) row.append(element("span", `attempt ${job.attempt}`, "quiet"));
+  row.append(
+    abandoned
+      ? timer("until", Date.parse(job.lease_expires_at), "lease ends in ", "lease ended")
+      : timer("since", Date.parse(job.started_at)),
+  );
+  if (job.from_previous_process) row.append(element("small", "from previous process", "quiet"));
+  return row;
+}
+
+const HEALTH = {
+  healthy: ["good", "Healthy"],
+  paused: ["bad", "Paused"],
+  testing: ["warning", "Testing"],
+};
+
+function renderEndpoint(endpoint) {
+  const card = findCard("endpoints", endpoint.id, endpoint.name);
+  setStatus(card.querySelector(".status"), ...HEALTH[endpoint.health]);
+  card.querySelector("ul").replaceChildren(
+    element("li", `${endpoint.in_flight} of ${endpoint.cap} sending`),
+    element("li", `${endpoint.waiting} waiting`),
+  );
+  card.querySelector(".note").replaceChildren(
+    ...(endpoint.health === "paused"
+      ? [timer("until", Date.parse(endpoint.next_test_at), "Next test in ", "Test due")]
+      : []),
+  );
+}
+
+const EVENT_TONES = {
+  crashed: "bad",
+  paused: "bad",
+  failed: "warning",
+  outcome_unknown: "warning",
+  recovered: "good",
+  resumed: "good",
+  restarted: "neutral",
+};
+
+function eventRow(event) {
+  const row = element("li", "");
+  const text = element("span", "");
+  setStatus(text, EVENT_TONES[event.kind] ?? "neutral", event.text);
+  row.append(element("time", new Date(event.at).toLocaleTimeString("en-GB")), text);
+  return row;
+}
+
+poll();

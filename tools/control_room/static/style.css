@@ -1,0 +1,92 @@
+/* Color is only for status, and always comes with a word. */
+:root {
+  --page: #f6f6f6;
+  --surface: #ffffff;
+  --border: #dddddd;
+  --text: #191919;
+  --quiet: #666666;
+  --good: #0a8a1d;
+  --warning: #a86400;
+  --bad: #dc3c3d;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px;
+  background: var(--page);
+  color: var(--text);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+
+h1, h2, h3, p, dl, dd, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+h1 { font-size: 20px; }
+h2 { margin: 24px 0 8px; font-size: 16px; }
+h3 { font-size: 15px; }
+
+body > header, .card header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+body > header { margin-bottom: 16px; }
+
+#settings, .note, .quiet, dt { color: var(--quiet); }
+.note { font-size: 13px; }
+#no-workers { margin-bottom: 8px; }
+
+#banner {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--bad);
+  border-radius: 6px;
+  background: var(--surface);
+  font-weight: 600;
+}
+.disconnected main { opacity: 0.4; }
+
+#starting { padding: 80px 0; text-align: center; font-size: 18px; color: var(--quiet); }
+
+#totals {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+#totals > div { padding: 12px 16px; }
+#totals > div + div { border-left: 1px solid var(--border); }
+#totals dt { font-size: 13px; }
+#totals dd:not(.status) { font-size: 28px; font-weight: 600; line-height: 1.2; }
+#totals .status { font-size: 12px; }
+
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.card {
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.card h3 { text-transform: capitalize; }
+.card ul { min-height: 60px; margin: 8px 0 4px; }
+.card .note { min-height: 20px; }  /* so cards do not jump when it appears */
+.card li { display: flex; flex-wrap: wrap; gap: 0 10px; line-height: 30px; }
+.card li .timer { margin-left: auto; }
+.card li small { flex-basis: 100%; margin-top: -8px; line-height: 20px; }
+
+code, time, .timer { font-family: ui-monospace, monospace; font-size: 13px; }
+
+.icon { margin-right: 6px; font-size: 11px; }
+.good { color: var(--good); }
+.warning { color: var(--warning); }
+.bad { color: var(--bad); }
+.neutral { color: var(--quiet); }
+
+#events li { display: flex; gap: 16px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+#events time { color: var(--quiet); line-height: 22px; }

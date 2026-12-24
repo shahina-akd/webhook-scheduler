@@ -1,10 +1,13 @@
 """The control room's numbers must be true, and "Lost" must be able to move."""
 
+import asyncio
 from contextlib import contextmanager
 
+import httpx
 import pytest
 
 from tools.control_room.load import Load
+from tools.control_room.server import create_app
 from tools.control_room.stats import Stats
 from tools.control_room.supervisor import Supervisor
 from tools.harness import wait_for
@@ -86,6 +89,7 @@ def test_a_killed_worker_shows_as_crashed_then_its_job_recovers(system):
 
     kinds = [e["kind"] for e in after["events"]]
     assert kinds == ["recovered", "outcome_unknown", "restarted", "crashed"]
+    assert after["events"][1]["text"].endswith("outcome unknown (policy: retry)")
     assert after["totals"]["lost"] == 0
     assert after["totals"]["duplicates"] == 1  # it arrived both times
 
@@ -96,3 +100,15 @@ def test_pausing_and_resuming_an_endpoint_are_events(system):
             system.db.execute("UPDATE endpoints SET health = %s", [health])
             events = stats.read()["events"]
     assert [e["kind"] for e in events] == ["resumed", "paused"]
+
+
+def test_the_page_and_its_files_are_served():
+    async def get(*paths):
+        transport = httpx.ASGITransport(create_app(stats=None))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            return [await client.get(path) for path in paths]
+
+    page, script, style = asyncio.run(get("/", "/app.js", "/style.css"))
+    assert page.headers["content-type"].startswith("text/html")
+    assert "app.js" in page.text and "style.css" in page.text
+    assert script.status_code == style.status_code == 200

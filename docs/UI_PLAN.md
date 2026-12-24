@@ -109,7 +109,7 @@ to run against any other database name.
 +----------------------------------------------------------------+
 | EVENTS                                                         |
 | 0:42  job b77c recovered: delivered on attempt 2               |
-| 0:40  worker 2 lost job b77c: outcome unknown                  |
+| 0:40  worker 2 lost job b77c: outcome unknown (policy: retry)  |
 | 0:32  you killed worker 2                                      |
 +----------------------------------------------------------------+
 ```
@@ -257,10 +257,12 @@ ORDER BY e.id;
 ```sql
 -- name: attempt_events
 SELECT a.job_id, a.attempt, a.worker_id, a.finished_at AS at, a.outcome, a.error,
+       j.on_unknown,
        CASE WHEN a.outcome = 'succeeded' THEN 'recovered'
             WHEN a.outcome = 'unknown' THEN 'outcome_unknown'
             ELSE 'failed' END AS kind
 FROM attempts a
+JOIN jobs j ON j.id = a.job_id
 LEFT JOIN attempts prev ON prev.job_id = a.job_id AND prev.attempt = a.attempt - 1
 WHERE a.finished_at IS NOT NULL
   AND (a.outcome <> 'succeeded' OR prev.outcome = 'unknown')
@@ -314,8 +316,8 @@ for the go-ahead, as `CLAUDE.md` describes.
 terminal shows as crashed, then restarts.
 
 ### Step 2: Read-only page
-- [ ] Top numbers, worker cards, endpoint cards, and events
-- [ ] Smooth countdowns, plus the starting and disconnected states
+- [x] Top numbers, worker cards, endpoint cards, and events
+- [x] Smooth countdowns, plus the starting and disconnected states
 
 **Done when:** you can kill a worker from a terminal and follow the whole recovery on the
 page without reading any logs.

@@ -24,8 +24,10 @@ ENDPOINTS = """
 
 # Ordinary successes are left out, or they would drown out everything else.
 ATTEMPT_EVENTS = """
-    SELECT a.job_id::text, a.attempt, a.worker_id, a.finished_at AS at, a.outcome, a.error
+    SELECT a.job_id::text, a.attempt, a.worker_id, a.finished_at AS at, a.outcome, a.error,
+           j.on_unknown
     FROM attempts a
+    JOIN jobs j ON j.id = a.job_id
     LEFT JOIN attempts prev ON prev.job_id = a.job_id AND prev.attempt = a.attempt - 1
     WHERE a.finished_at IS NOT NULL
       AND (a.outcome <> 'succeeded' OR prev.outcome = 'unknown')
@@ -150,8 +152,12 @@ def describe_attempt(attempt):
         kind, text = "recovered", f"{job} recovered: delivered on attempt {attempt['attempt']}"
     elif attempt["outcome"] == "failed":
         kind, text = "failed", f"{job} attempt {attempt['attempt']} failed: {attempt['error']}"
-    elif "disappeared" in attempt["error"]:  # written by the reaper
-        kind, text = "outcome_unknown", f"worker {worker} lost {job}: outcome unknown"
     else:
-        kind, text = "outcome_unknown", f"{job} outcome unknown: {attempt['error']}"
+        # The policy says what happens next: `retry` sends it again, `stop` never does.
+        kind = "outcome_unknown"
+        if "disappeared" in attempt["error"]:  # written by the reaper
+            text = f"worker {worker} lost {job}: outcome unknown"
+        else:
+            text = f"{job} outcome unknown: {attempt['error']}"
+        text += f" (policy: {attempt['on_unknown']})"
     return {"at": attempt["at"], "kind": kind, "text": text, "job_id": attempt["job_id"]}
