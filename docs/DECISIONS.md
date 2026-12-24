@@ -1,0 +1,75 @@
+# Decisions
+
+Why the project is built this way. Read this before proposing an alternative. When a
+decision changes, add a new entry instead of rewriting the old one.
+
+## 1. Webhook delivery as the workload
+**Why:** webhooks fail in realistic ways (timeouts, 500s, rate limits), so retries and
+recovery have a clear purpose.
+**Instead of:** a generic job runner, which is harder to explain and to test.
+
+## 2. Python, not Go
+**Why:** the owner knows Python and is applying soon. The hard parts live in Postgres
+and the design, and the work is mostly waiting on the network.
+**Cost:** lower throughput per process. We run several processes.
+
+## 3. Postgres as the queue
+**Why:** job state and queue state change in one transaction, so they cannot disagree.
+There is also only one system to run.
+**Instead of:** Redis or a broker, which would need extra work to stay in sync with the
+database.
+**Cost:** a lower throughput ceiling, and Postgres is a single point of failure.
+
+## 4. No Celery or RQ
+**Why:** they would do the parts this project exists to demonstrate.
+
+## 5. Each job chooses what happens when the outcome is unknown
+**Why:** if a worker crashes after sending, nobody can tell whether the webhook arrived.
+Resending risks a duplicate, and stopping risks a loss. Only the client knows which is
+worse.
+**How:** `on_unknown` is `retry` or `stop`. `stop` leads to a visible `unknown` state.
+
+## 6. Leases and an ownership check
+**Why:** a frozen worker looks the same as a dead one. Leases let us move on, and the
+ownership check stops the old worker from overwriting newer results.
+**Cost:** recovery waits for the lease to expire, up to about 35 seconds.
+
+## 7. No heartbeats in the first version
+**Why:** requests are limited to 10 seconds and leases last 30, so there is nothing to
+extend.
+**Revisit when:** jobs can run longer than the lease.
+
+## 8. Fairness through a cap and taking turns
+**Why:** oldest-first lets one customer with 5,000 queued jobs block everyone. Taking
+turns alone still lets slow jobs pile up in the slots.
+**How:** a counter on the endpoint row, changed under a lock.
+**Instead of:** counting running jobs before each claim, which is unsafe because two
+workers can read the same count.
+**Cost:** claims for the same endpoint happen one at a time. Many slow endpoints
+together can still fill every slot.
+
+## 9. No ordering guarantee
+**Why:** strict order would let one failing event block everything behind it, and would
+limit each endpoint to one request at a time.
+**How:** each event includes its ID and creation time, so receivers can spot stale ones.
+
+## 10. Polling first, notifications later
+**Why:** Postgres does not store notifications for disconnected listeners, and a retry
+becoming due does not trigger one. Polling is what makes it correct. `LISTEN/NOTIFY`
+would only reduce delay.
+
+## 11. Circuit breaker for dead endpoints
+**Why:** retrying every job against a server that is down wastes slots and uses up the
+jobs' retries.
+**How:** pause the endpoint, keep its jobs, and test with one real job at a time.
+**Consequence:** test sends must not use up retries, which is why `attempt` and
+`failure_count` are separate.
+
+## 12. Reused idempotency keys
+**Why:** the same key with the same request is a client retrying after a lost response,
+so return the original job. The same key with a different request is a client bug, so
+reject it with `409` rather than hide it.
+
+## 13. The reaper runs inside every worker
+**Why:** there is no extra process to deploy, and no single reaper whose death stops
+recovery. `SKIP LOCKED` makes running several safe.
