@@ -6,6 +6,10 @@ DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://scheduler:scheduler@localhost:5432/scheduler"
 )
 
+# The most database connections the API holds at once. Workers do not use the pool: each
+# slot keeps one connection of its own.
+API_POOL_SIZE = int(os.environ.get("API_POOL_SIZE", "10"))
+
 # Limit on one whole webhook request, from connecting to reading the response.
 REQUEST_TIMEOUT_SECONDS = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "10"))
 

@@ -53,11 +53,10 @@ def test_graceful_shutdown_loses_nothing(system, sig):
 
 
 def open_worker_connections(system):
-    """Connections to the test database, other than this test's own."""
     [count] = system.db.execute(
         """
         SELECT count(*) FROM pg_stat_activity
-        WHERE datname = current_database() AND pid <> pg_backend_pid()
+        WHERE datname = current_database() AND application_name = 'worker'
         """
     ).fetchone()
     return count

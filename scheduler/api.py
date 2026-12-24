@@ -5,6 +5,7 @@ Run with: uvicorn scheduler.api:app --reload
 
 import hashlib
 import json
+from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -14,7 +15,16 @@ from pydantic import BaseModel, Field, HttpUrl, JsonValue
 
 from scheduler import queries
 
-app = FastAPI(title="Webhook Scheduler")
+pool = queries.create_pool()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with pool:
+        yield
+
+
+app = FastAPI(title="Webhook Scheduler", lifespan=lifespan)
 
 
 class NewEndpoint(BaseModel):
@@ -30,8 +40,8 @@ class NewJob(BaseModel):
 
 
 async def get_conn():
-    """One connection per request."""
-    async with await queries.connect() as conn:
+    """Borrow a connection for one request."""
+    async with pool.connection() as conn:
         yield conn
 
 

@@ -8,17 +8,38 @@ function returns.
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from psycopg_pool import AsyncConnectionPool
 
 from scheduler import config
 
 
-async def connect():
+def connection_settings(name):
     idle_ms = int(config.IDLE_TRANSACTION_TIMEOUT_SECONDS * 1000)
+    return {
+        "autocommit": True,
+        "row_factory": dict_row,
+        "application_name": name,  # shown in pg_stat_activity
+        "options": f"-c idle_in_transaction_session_timeout={idle_ms}",
+    }
+
+
+async def connect():
+    """One connection, for a worker slot or reaper to keep."""
     return await psycopg.AsyncConnection.connect(
+        config.DATABASE_URL, **connection_settings("worker")
+    )
+
+
+def create_pool():
+    """Connections that are reused. The caller opens and closes the pool."""
+    return AsyncConnectionPool(
         config.DATABASE_URL,
-        autocommit=True,
-        row_factory=dict_row,
-        options=f"-c idle_in_transaction_session_timeout={idle_ms}",
+        kwargs=connection_settings("api"),
+        min_size=1,
+        max_size=config.API_POOL_SIZE,
+        open=False,
+        # Replace connections that died, for example because Postgres restarted.
+        check=AsyncConnectionPool.check_connection,
     )
 
 

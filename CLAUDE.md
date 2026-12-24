@@ -25,7 +25,8 @@ now. Never build ahead of the current stage.
 
 - Python 3.12+, `asyncio`
 - FastAPI and Pydantic for the API
-- Postgres 16+ through `psycopg` 3 (async), with handwritten SQL
+- Postgres 16+ through `psycopg` 3 (async), with handwritten SQL, and `psycopg_pool` in
+  the API
 - `httpx` for sending webhooks
 - pytest, Docker Compose
 

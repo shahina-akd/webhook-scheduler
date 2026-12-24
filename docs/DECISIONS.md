@@ -91,3 +91,11 @@ that customer until it woke up.
 transactions take milliseconds.
 **Cost:** a worker that wakes up after this has lost its connection. It exits and must be
 restarted, and its jobs recover through their leases.
+
+## 16. A connection pool in the API, not in the workers
+**Why:** the API opened a new database connection for every request. Under 15,000 quick
+submissions, the closed connections used up the machine's local ports, and the API
+returned 500s.
+**How:** `psycopg_pool` with up to 10 connections. Requests beyond that wait their turn.
+**Not in the workers:** each slot is busy with one job at a time for its whole life, so it
+simply keeps one connection.
