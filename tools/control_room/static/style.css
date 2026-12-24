@@ -75,10 +75,29 @@ body > header { margin-bottom: 16px; }
 }
 .card h3 { text-transform: capitalize; }
 .card ul { min-height: 60px; margin: 8px 0 4px; }
-.card .note { min-height: 20px; }  /* so cards do not jump when it appears */
+.card footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 30px;  /* so cards do not jump when the note appears */
+}
 .card li { display: flex; flex-wrap: wrap; gap: 0 10px; line-height: 30px; }
 .card li .timer { margin-left: auto; }
 .card li small { flex-basis: 100%; margin-top: -8px; line-height: 20px; }
+
+button {
+  padding: 3px 14px;
+  border: 1px solid var(--quiet);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+button:hover { background: var(--page); }
+button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+button[aria-disabled="true"] { opacity: 0.4; cursor: default; }
 
 code, time, .timer { font-family: ui-monospace, monospace; font-size: 13px; }
 

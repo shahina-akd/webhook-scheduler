@@ -192,7 +192,7 @@ attempt 2   worker 3   succeeded   200 in 1.4 s
 |---|---|
 | `GET /stats` | Everything the page needs, in one response |
 | `GET /jobs/{id}` | One job with its attempts |
-| `POST /control/workers/{n}/kill` | `SIGKILL`, then restart after 5 s |
+| `POST /control/workers/{n}/kill` | `SIGKILL`, then restart after 5 s. `409` if it is already dead |
 | `POST /control/workers/{n}/freeze` | `SIGSTOP`, then `SIGCONT` after the lease plus 3 s |
 | `POST /control/endpoints/{id}/behavior` | Changes the receiver's behavior |
 | `POST /control/load` | Sets jobs per second, from 0 to 10 |
@@ -323,7 +323,7 @@ terminal shows as crashed, then restarts.
 page without reading any logs.
 
 ### Step 3: Kill button
-- [ ] Kill and restart, with the `Host` and header checks
+- [x] Kill and restart, with the `Host` and header checks
 
 **Done when:** killing a worker mid-delivery recovers its jobs within about 10 seconds, and
 an automated test proves it through the control room API.

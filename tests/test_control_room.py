@@ -1,6 +1,7 @@
 """The control room's numbers must be true, and "Lost" must be able to move."""
 
 import asyncio
+import signal
 from contextlib import contextmanager
 
 import httpx
@@ -102,13 +103,66 @@ def test_pausing_and_resuming_an_endpoint_are_events(system):
     assert [e["kind"] for e in events] == ["resumed", "paused"]
 
 
-def test_the_page_and_its_files_are_served():
-    async def get(*paths):
-        transport = httpx.ASGITransport(create_app(stats=None))
+def request(app, method, path, **headers):
+    async def send():
+        transport = httpx.ASGITransport(app)
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
-            return [await client.get(path) for path in paths]
+            return await client.request(method, path, headers=headers)
 
-    page, script, style = asyncio.run(get("/", "/app.js", "/style.css"))
+    return asyncio.run(send())
+
+
+def test_the_page_and_its_files_are_served():
+    app = create_app(stats=None, supervisor=None)
+    page = request(app, "GET", "/")
     assert page.headers["content-type"].startswith("text/html")
-    assert "app.js" in page.text and "style.css" in page.text
-    assert script.status_code == style.status_code == 200
+    for name in ("app.js", "style.css"):
+        assert name in page.text
+        assert request(app, "GET", f"/{name}").status_code == 200
+
+
+CONTROL = {"X-Control-Room": "1"}
+
+
+def test_killing_a_worker_through_the_api_recovers_its_job(system):
+    with control_room(system, workers=2) as stats:
+        app = create_app(stats, stats.supervisor)
+        read = lambda: request(app, "GET", "/stats").json()
+        job_id = submit(stats, {"receiver": "stall=0.8&times=1"})
+        wait_for(lambda: system.received(job_id))
+        [n] = [w["n"] for w in read()["workers"] if w["jobs"]]
+        victim = stats.supervisor.workers[n - 1].process
+
+        kill = f"/control/workers/{n}/kill"
+        assert request(app, "POST", kill, **CONTROL).status_code == 204
+        assert victim.wait(timeout=1) == -signal.SIGKILL
+        assert request(app, "POST", kill, **CONTROL).status_code == 409  # already dead
+
+        # The step's limit is 10 seconds. The lease is 3 here, and 8 in the demo.
+        wait_for(lambda: read()["totals"]["delivered"] == 1, timeout=10)
+        wait_for(lambda: all(w["state"] == "running" for w in read()["workers"]))
+        after = read()
+
+    texts = [e["text"] for e in after["events"]]
+    assert f"you killed worker {n}" in texts
+    assert f"worker {n} crashed" not in texts  # one event for one kill
+    assert f"job {job_id[:4]} recovered: delivered on attempt 2" in texts
+    assert after["totals"]["lost"] == 0
+
+
+def test_other_websites_cannot_use_the_controls(system):
+    with control_room(system) as stats:
+        app = create_app(stats, stats.supervisor)
+        kill = "/control/workers/1/kill"
+        assert request(app, "POST", kill).status_code == 403
+        assert request(app, "POST", kill, Host="evil.example", **CONTROL).status_code == 400
+        assert request(app, "GET", "/stats", Host="evil.example").status_code == 400
+        # A browser asks this before it lets another site send our header.
+        asked = request(
+            app, "OPTIONS", kill, Origin="http://evil.example",
+            **{"Access-Control-Request-Method": "POST"},
+        )
+        assert "access-control-allow-origin" not in asked.headers
+        assert stats.supervisor.workers[0].process.poll() is None
+
+        assert request(app, "POST", "/control/workers/2/kill", **CONTROL).status_code == 404

@@ -62,7 +62,7 @@ def main():
 
         supervisor = Supervisor(system, WORKERS, RESTART_DELAY_SECONDS)
         load = Load(system, list(urls.values()), JOBS_PER_SECOND)
-        app = create_app(Stats(system, supervisor, load, names, LEASE_SECONDS))
+        app = create_app(Stats(system, supervisor, load, names, LEASE_SECONDS), supervisor)
         try:
             supervisor.start()
             load.start()

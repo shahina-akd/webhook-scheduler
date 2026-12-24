@@ -51,6 +51,31 @@ function setConnected(connected) {
   if (byId("banner").textContent !== text) byId("banner").textContent = text;
 }
 
+// --- Controls ---
+
+async function control(path) {
+  // The server insists on this header. Another website cannot send it to us, because the
+  // browser would first ask our permission, which we never give.
+  const response = await fetch(`/control/${path}`, {
+    method: "POST",
+    headers: { "X-Control-Room": "1" },
+  });
+  if (!response.ok) throw new Error(`/control/${path} returned ${response.status}`);
+}
+
+function killButton(n) {
+  const button = element("button", "Kill");
+  button.type = "button";
+  button.setAttribute("aria-label", `Kill worker ${n}`);
+  button.addEventListener("click", () => {
+    if (button.getAttribute("aria-disabled") === "true") return;
+    // Shows at once that the click worked. The next poll sets it from the real state.
+    button.setAttribute("aria-disabled", "true");
+    control(`workers/${n}/kill`).catch(console.error);
+  });
+  return button;
+}
+
 // --- Countdowns ---
 
 // A timer is an element with the server time it counts to or from. The text is updated
@@ -124,6 +149,10 @@ function renderWorker(worker) {
   setStatus(card.querySelector(".status"), ...WORKER_STATES[worker.state]);
 
   const crashed = worker.state === "crashed";
+  if (!card.querySelector("button")) card.querySelector("footer").append(killButton(worker.n));
+  // Not `disabled`, which would drop the keyboard focus.
+  card.querySelector("button").setAttribute("aria-disabled", crashed);
+
   const rows = worker.jobs.map((job) => jobRow(job, crashed || job.from_previous_process));
   if (!rows.length) rows.push(element("li", crashed ? "No jobs left behind" : "Idle", "quiet"));
   card.querySelector("ul").replaceChildren(...rows);
@@ -170,6 +199,7 @@ function renderEndpoint(endpoint) {
 }
 
 const EVENT_TONES = {
+  killed: "bad",
   crashed: "bad",
   paused: "bad",
   failed: "warning",
