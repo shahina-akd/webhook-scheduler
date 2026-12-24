@@ -24,6 +24,7 @@ function element(tag, text, className = "") {
 // --- Polling ---
 
 async function poll() {
+  const askedAt = performance.now();
   try {
     const response = await fetch("/stats", {
       cache: "no-store",
@@ -33,7 +34,7 @@ async function poll() {
     const stats = await response.json();
     serverTime = Date.parse(stats.now);
     answeredAt = performance.now();
-    render(stats);
+    render(stats, askedAt);
     setConnected(true);
   } catch (error) {
     console.error(error);
@@ -53,14 +54,79 @@ function setConnected(connected) {
 
 // --- Controls ---
 
-async function control(path) {
+async function control(path, body) {
   // The server insists on this header. Another website cannot send it to us, because the
   // browser would first ask our permission, which we never give.
   const response = await fetch(`/control/${path}`, {
     method: "POST",
-    headers: { "X-Control-Room": "1" },
+    headers: { "X-Control-Room": "1", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(`/control/${path} returned ${response.status}`);
+  if (!response.ok) throw new Error(`the control room answered ${response.status}`);
+}
+
+async function act(path, body) {
+  try {
+    await control(path, body);
+    byId("control-error").textContent = "";
+  } catch (error) {
+    byId("control-error").textContent = `That did not work: ${error.message}`;
+  }
+}
+
+// A menu or slider follows the server, except from the moment someone changes it until an
+// answer that was asked for after that change. Otherwise it would jump back for a second.
+async function change(input, path, body) {
+  hold(input);
+  await act(path, body);
+  input.dataset.changedAt = performance.now();
+}
+
+function hold(input) {
+  input.dataset.changedAt = Infinity;
+}
+
+function follow(input, value, askedAt) {
+  if (askedAt < Number(input.dataset.changedAt ?? 0)) return false;
+  input.value = value;
+  return true;
+}
+
+function showRate(value) {
+  byId("rate-text").textContent = Number(value) === 0 ? "Paused" : `${value} jobs/s`;
+}
+
+const rate = byId("rate");
+rate.addEventListener("input", () => {
+  hold(rate);
+  showRate(rate.value);
+});
+rate.addEventListener("change", () => {
+  change(rate, "load", { jobs_per_second: Number(rate.value) });
+});
+
+byId("burst").addEventListener("submit", (event) => {
+  event.preventDefault();
+  act("burst", {
+    endpoint_id: Number(byId("burst-endpoint").value),
+    count: Number(byId("burst-count").value),
+  });
+});
+
+byId("reset").addEventListener("click", () => act("reset"));
+
+const BEHAVIORS = ["OK", "500s", "Stalls", "Slow"];
+
+function behaviorMenu(endpoint) {
+  const label = element("label", "Behavior");
+  const menu = element("select", "");
+  menu.setAttribute("aria-label", `Behavior of ${endpoint.name}`);
+  menu.append(...BEHAVIORS.map((name) => new Option(name)));
+  menu.addEventListener("change", () => {
+    change(menu, `endpoints/${endpoint.id}/behavior`, { behavior: menu.value });
+  });
+  label.append(menu);
+  return label;
 }
 
 function killButton(n) {
@@ -71,7 +137,7 @@ function killButton(n) {
     if (button.getAttribute("aria-disabled") === "true") return;
     // Shows at once that the click worked. The next poll sets it from the real state.
     button.setAttribute("aria-disabled", "true");
-    control(`workers/${n}/kill`).catch(console.error);
+    act(`workers/${n}/kill`);
   });
   return button;
 }
@@ -102,9 +168,10 @@ setInterval(() => {
 
 // --- Rendering ---
 
-function render(stats) {
-  // Until the first job is accepted there is nothing to show but zeros.
-  const started = stats.totals.accepted > 0;
+function render(stats, askedAt) {
+  // Until the first job is accepted there is nothing to show but zeros. With the load
+  // paused there may never be one, and the controls must stay reachable.
+  const started = stats.totals.accepted > 0 || stats.jobs_per_second === 0;
   byId("starting").hidden = started;
   byId("content").hidden = !started;
   byId("settings").textContent = `Demo settings: ${stats.lease_seconds} s lease`;
@@ -117,7 +184,8 @@ function render(stats) {
 
   byId("no-workers").hidden = stats.workers.some((w) => w.state === "running");
   stats.workers.forEach(renderWorker);
-  stats.endpoints.forEach(renderEndpoint);
+  stats.endpoints.forEach((endpoint) => renderEndpoint(endpoint, askedAt));
+  if (follow(rate, stats.jobs_per_second, askedAt)) showRate(stats.jobs_per_second);
   byId("events").replaceChildren(...stats.events.map(eventRow));
   byId("no-events").hidden = stats.events.length > 0;
 }
@@ -184,8 +252,13 @@ const HEALTH = {
   testing: ["warning", "Testing"],
 };
 
-function renderEndpoint(endpoint) {
+function renderEndpoint(endpoint, askedAt) {
   const card = findCard("endpoints", endpoint.id, endpoint.name);
+  if (!card.querySelector("select")) {
+    card.querySelector("footer").append(behaviorMenu(endpoint));
+    byId("burst-endpoint").append(new Option(endpoint.name, endpoint.id));
+  }
+  follow(card.querySelector("select"), endpoint.behavior, askedAt);
   setStatus(card.querySelector(".status"), ...HEALTH[endpoint.health]);
   card.querySelector("ul").replaceChildren(
     element("li", `${endpoint.in_flight} of ${endpoint.cap} sending`),

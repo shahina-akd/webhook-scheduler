@@ -18,7 +18,8 @@ Checked against the code before step 1. This file has been corrected where they 
       environment variables. **The cap cannot.** It is only the column
       `endpoints.max_in_flight`, so the control room sets it in its own database at startup.
 - [x] `tools/receiver.py` **cannot** change its behavior while running. The URL's query
-      string or the job's payload decides it. Step 4 has to add this.
+      string or the job's payload decides it. Step 4 added this: a `PUT` to a webhook URL
+      changes how that URL behaves.
 - [x] The code that starts workers is in `tools/harness.py`, and `tools/chaos.py` uses it.
       The control room reuses the harness too.
 - [x] `worker_id` was the hostname plus 8 random hex characters. Step 1 added
@@ -49,6 +50,8 @@ One command starts everything: `python -m tools.control_room`.
 ```
 tools/control_room/
   __main__.py     starts and stops everything
+  room.py         holds the parts together: behavior, burst, reset
+  events.py       what happened in the control room, with Postgres time
   supervisor.py   worker processes: start, kill, freeze, restart
   load.py         submits jobs and remembers every accepted ID
   stats.py        builds the /stats response
@@ -137,9 +140,9 @@ Buttons work from the keyboard.
 Take the readings in this order: copy the accepted IDs, read Postgres, then read the
 receiver's log. Any other order can show a false loss for a moment.
 
-Below the numbers, show in smaller text: "Duplicates received: 3. Expected after a crash,
-because delivery is at-least-once." Being open about this is more convincing than hiding
-it.
+Below the numbers, show in smaller text: "Duplicates received: 3. Expected after a crash or
+a timeout, because delivery is at-least-once." Being open about this is more convincing
+than hiding it.
 
 ### Worker cards
 
@@ -205,6 +208,7 @@ Example `/stats` response, shortened:
 {
   "now": "2026-01-01T12:00:42Z",
   "lease_seconds": 8,
+  "jobs_per_second": 2,
   "totals": {"accepted": 1204, "delivered": 1180, "waiting": 18,
              "needs_review": 2, "dead": 0, "lost": 0, "duplicates": 3},
   "workers": [
@@ -309,7 +313,7 @@ for the go-ahead, as `CLAUDE.md` describes.
 
 ### Step 1: Supervisor and stats, no page
 - [x] One command starts the API, receiver, 3 workers, and load
-- [x] `GET /stats` returns every field in section 6 (`behavior` is always `OK` until step 4)
+- [x] `GET /stats` returns every field in section 6
 - [x] `Ctrl+C` leaves no processes behind
 
 **Done when:** `/stats` is correct while jobs flow, and a worker killed by hand from a
@@ -331,7 +335,7 @@ an automated test proves it through the control room API.
 **This is enough to showcase.** Record the GIF now.
 
 ### Step 4: Endpoints and load
-- [ ] Behavior menu, load slider, burst, and reset
+- [x] Behavior menu, load slider, burst, and reset
 
 **Done when:** you can pause an endpoint by breaking it, fix it, and watch its jobs go out.
 A burst of 200 to a slow endpoint does not hold up the others.

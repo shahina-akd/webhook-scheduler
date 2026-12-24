@@ -28,7 +28,7 @@
         <div><dt>Lost</dt><dd id="lost"></dd><dd id="lost-status" class="status"></dd></div>
       </dl>
       <p class="note">Duplicates received: <span id="duplicates"></span>. Expected after a
-        crash, because delivery is at-least-once.</p>
+        crash or a timeout, because delivery is at-least-once.</p>
     </section>
 
     <section aria-labelledby="workers-title">
@@ -40,6 +40,24 @@
     <section aria-labelledby="endpoints-title">
       <h2 id="endpoints-title">Endpoints</h2>
       <div id="endpoints" class="cards"></div>
+    </section>
+
+    <section aria-labelledby="load-title">
+      <h2 id="load-title">Load</h2>
+      <div id="load">
+        <label>New jobs
+          <input id="rate" type="range" min="0" max="10" step="1">
+          <output id="rate-text" for="rate"></output>
+        </label>
+        <form id="burst">
+          <label>Send <input id="burst-count" type="number" min="1" max="200" value="50" required>
+            jobs</label>
+          <label>to <select id="burst-endpoint"></select></label>
+          <button>Send</button>
+        </form>
+        <button id="reset" type="button">Reset</button>
+      </div>
+      <p id="control-error" role="status"></p>
     </section>
 
     <section aria-labelledby="events-title">

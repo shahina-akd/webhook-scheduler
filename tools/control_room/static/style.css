@@ -99,6 +99,36 @@ button:hover { background: var(--page); }
 button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 button[aria-disabled="true"] { opacity: 0.4; cursor: default; }
 
+input, select { font: inherit; font-size: 13px; }
+select, input[type="number"] {
+  padding: 3px 6px;
+  border: 1px solid var(--quiet);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+select:focus-visible, input:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.card select { margin-left: 6px; }
+.card footer label { font-size: 13px; color: var(--quiet); }
+
+#load {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+#load label, #burst { display: inline-flex; align-items: center; gap: 8px; }
+#rate { accent-color: var(--text); }
+#rate-text { min-width: 60px; }  /* so the row does not shift while sliding */
+#burst-count { width: 64px; }
+#burst-endpoint { text-transform: capitalize; }
+#control-error { min-height: 22px; font-size: 13px; }
+
 code, time, .timer { font-family: ui-monospace, monospace; font-size: 13px; }
 
 .icon { margin-right: 6px; font-size: 11px; }

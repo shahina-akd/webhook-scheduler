@@ -13,6 +13,9 @@ URL can ask for trouble:
 One event can ask for trouble of its own, whatever its URL says, with a payload like
 {"receiver": "status=500&times=2"}.
 
+A PUT to a webhook URL, with options like "status=500" as the body, changes how that URL
+behaves from then on, whatever the URL or the event asks for. An empty body undoes it.
+
 To test a refused connection, use a port where nothing is listening.
 
 Every POST is appended to the log file as one JSON line, so tests can compare it with
@@ -32,12 +35,20 @@ from urllib.parse import parse_qsl, urlsplit
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_PUT(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.server.behavior[self.path] = body.decode()
+        self.send_response(204)
+        self.end_headers()
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         event_id = self.headers.get("X-Event-Id")
         url = urlsplit(self.path)
 
-        options = dict(parse_qsl(url.query + "&" + asked_by_payload(body)))
+        # When an option is given more than once, the last one counts.
+        behavior = self.server.behavior.get(self.path, "")
+        options = dict(parse_qsl("&".join([url.query, asked_by_payload(body), behavior])))
         if self.server.count_request(event_id) > int(options.get("times", 10**9)):
             options = {}  # done misbehaving
         if "down_for" in options:
@@ -96,6 +107,7 @@ class Server(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self.requests_per_event = Counter()
         self.first_request = {}  # by path
+        self.behavior = {}  # by path, set with PUT
 
     def count_request(self, event_id):
         with self.lock:

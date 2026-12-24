@@ -2,9 +2,7 @@
 
 import threading
 import time
-from collections import deque
-
-import psycopg
+from contextlib import contextmanager
 
 
 class Worker:
@@ -19,11 +17,11 @@ class Worker:
 
 
 class Supervisor:
-    def __init__(self, system, count, restart_delay):
+    def __init__(self, system, events, count, restart_delay):
         self.system = system
+        self.events = events
         self.restart_delay = restart_delay
         self.workers = [Worker(n) for n in range(1, count + 1)]
-        self.events = deque(maxlen=30)
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.thread = threading.Thread(target=self.watch)
@@ -58,6 +56,20 @@ class Supervisor:
             worker.process.kill()
             return True
 
+    @contextmanager
+    def all_stopped(self):
+        """No worker runs inside this block. Afterwards they all start fresh."""
+        with self.lock:
+            for worker in self.workers:
+                worker.process.kill()
+            for worker in self.workers:
+                worker.process.wait()
+            try:
+                yield
+            finally:
+                for worker in self.workers:
+                    self.start_process(worker)
+
     def watch(self):
         while not self.stopping.wait(0.1):
             for worker in self.workers:
@@ -75,21 +87,12 @@ class Supervisor:
                         self.start_process(worker)
                         event = "restarted", f"worker {worker.n} restarted"
                 if event:
-                    self.add_event(*event)
-
-    def add_event(self, kind, text):
-        try:
-            with psycopg.connect(self.system.env["DATABASE_URL"]) as conn:
-                [at] = conn.execute("SELECT now()").fetchone()
-        except psycopg.OperationalError:
-            return  # no Postgres, no time to show. Restarting workers matters more.
-        with self.lock:
-            self.events.append({"at": at, "kind": kind, "text": text, "job_id": None})
+                    self.events.add(*event)
 
     def snapshot(self):
-        """The state of every worker, and the events so far."""
+        """The state of every worker."""
         with self.lock:
-            workers = [
+            return [
                 {
                     "n": w.n,
                     "generation": w.generation,
@@ -100,4 +103,3 @@ class Supervisor:
                 }
                 for w in self.workers
             ]
-            return workers, list(self.events)

@@ -1,7 +1,7 @@
 """Builds the /stats response from Postgres, the receiver's log, and the supervisor."""
 
 import threading
-from collections import Counter, deque
+from collections import Counter
 
 import psycopg
 from psycopg.rows import dict_row
@@ -37,15 +37,11 @@ ATTEMPT_EVENTS = """
 
 
 class Stats:
-    def __init__(self, system, supervisor, load, endpoint_names, lease_seconds):
-        self.system = system
-        self.supervisor = supervisor
-        self.load = load
-        self.endpoint_names = endpoint_names  # by ID, because the table has no names
+    def __init__(self, room, lease_seconds):
+        self.room = room
         self.lease_seconds = lease_seconds
         self.paused = set()  # endpoints that were paused the last time we looked
-        self.health_events = deque(maxlen=30)
-        self.lock = threading.Lock()  # one reader at a time, because of the two above
+        self.lock = threading.Lock()  # one reader at a time, and none during a reset
 
     def read(self):
         with self.lock:
@@ -54,9 +50,10 @@ class Stats:
     def build(self):
         # The order matters. A job is accepted after it is stored, and succeeds after the
         # receiver logged it. Reading in any other order could show a loss that is not real.
-        accepted = list(self.load.accepted)
-        workers, events = self.supervisor.snapshot()
-        with psycopg.connect(self.system.env["DATABASE_URL"], row_factory=dict_row) as conn:
+        system = self.room.system
+        accepted = list(self.room.load.accepted)
+        workers = self.room.supervisor.snapshot()
+        with psycopg.connect(system.env["DATABASE_URL"], row_factory=dict_row) as conn:
             # One snapshot for every query, so the numbers agree with each other.
             conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             conn.read_only = True
@@ -65,19 +62,18 @@ class Stats:
             running = conn.execute(RUNNING_JOBS).fetchall()
             endpoints = conn.execute(ENDPOINTS).fetchall()
             attempts = conn.execute(ATTEMPT_EVENTS).fetchall()
-        received = self.system.received()
+        received = system.received()
 
-        self.note_health_changes(endpoints, now)
-        events += self.health_events
-        events += [describe_attempt(a) for a in attempts]
+        self.note_health_changes(endpoints)
+        events = self.room.events.list() + [describe_attempt(a) for a in attempts]
         return {
             "now": now,
             "lease_seconds": self.lease_seconds,
+            "jobs_per_second": self.room.load.jobs_per_second,
             "totals": count_totals(accepted, states, received),
             "workers": [self.worker_card(w, running) for w in workers],
             "endpoints": [
-                # The receiver cannot change its behavior yet, so it is always OK (step 4).
-                e | {"name": self.endpoint_names[e["id"]], "behavior": "OK"}
+                e | {"name": self.room.name(e["id"]), "behavior": self.room.behavior[e["id"]]}
                 for e in endpoints
             ],
             "events": sorted(events, key=lambda e: e["at"], reverse=True)[:30],
@@ -92,7 +88,7 @@ class Stats:
             jobs.append(
                 {
                     "id": job["id"],
-                    "endpoint": self.endpoint_names[job["endpoint_id"]],
+                    "endpoint": self.room.name(job["endpoint_id"]),
                     "attempt": job["attempt"],
                     "started_at": job["started_at"],
                     "lease_expires_at": job["lease_expires_at"],
@@ -102,22 +98,17 @@ class Stats:
             )
         return {key: worker[key] for key in ("n", "state", "restarts_in")} | {"jobs": jobs}
 
-    def note_health_changes(self, endpoints, now):
+    def note_health_changes(self, endpoints):
         """`testing` counts as paused, or every test send would add two events."""
         for endpoint in endpoints:
-            name = self.endpoint_names[endpoint["id"]]
+            name = self.room.name(endpoint["id"])
             was_paused = endpoint["id"] in self.paused
             if endpoint["health"] != "healthy" and not was_paused:
                 self.paused.add(endpoint["id"])
-                kind = "paused"
+                self.room.events.add("paused", f"endpoint {name} paused")
             elif endpoint["health"] == "healthy" and was_paused:
                 self.paused.remove(endpoint["id"])
-                kind = "resumed"
-            else:
-                continue
-            self.health_events.append(
-                {"at": now, "kind": kind, "text": f"endpoint {name} {kind}", "job_id": None}
-            )
+                self.room.events.add("resumed", f"endpoint {name} resumed")
 
 
 def count_totals(accepted, states, received):

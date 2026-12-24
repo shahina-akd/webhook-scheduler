@@ -13,14 +13,11 @@ from pathlib import Path
 
 import uvicorn
 
-from tools.control_room.load import Load
+from tools.control_room.room import DATABASE, Room
 from tools.control_room.server import create_app
-from tools.control_room.stats import Stats
-from tools.control_room.supervisor import Supervisor
 from tools.harness import accepts_connections, running_system
 
 PORT = 8100
-DATABASE = "scheduler_demo"
 LEASE_SECONDS = 8
 
 # Short enough to watch a recovery. The normal values are in scheduler/config.py.
@@ -55,22 +52,18 @@ def main():
         open(logs / "processes.log", "w") as output,
         running_system(DATABASE, logs / "receiver.log", SETTINGS, output) as system,
     ):
-        urls = {name: f"{system.webhook_url}?customer={name}" for name in ENDPOINTS}
-        names = {system.endpoint_id(url): name for name, url in urls.items()}
+        names = {f"{system.webhook_url}?customer={name}": name for name in ENDPOINTS}
+        room = Room(
+            system, names, WORKERS, RESTART_DELAY_SECONDS, JOBS_PER_SECOND, LEASE_SECONDS
+        )
         # The API has no way to set the cap.
         system.db.execute("UPDATE endpoints SET max_in_flight = %s", [CAP_PER_ENDPOINT])
-
-        supervisor = Supervisor(system, WORKERS, RESTART_DELAY_SECONDS)
-        load = Load(system, list(urls.values()), JOBS_PER_SECOND)
-        app = create_app(Stats(system, supervisor, load, names, LEASE_SECONDS), supervisor)
         try:
-            supervisor.start()
-            load.start()
+            room.start()
             print(f"control room on http://127.0.0.1:{PORT}", flush=True)
-            uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
+            uvicorn.run(create_app(room), host="127.0.0.1", port=PORT, log_level="warning")
         finally:
-            supervisor.stop()
-            load.stop()
+            room.stop()
 
 
 if __name__ == "__main__":

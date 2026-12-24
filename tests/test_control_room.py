@@ -7,86 +7,84 @@ from contextlib import contextmanager
 import httpx
 import pytest
 
-from tools.control_room.load import Load
+from tools.control_room import room as room_module
+from tools.control_room.room import Room
 from tools.control_room.server import create_app
-from tools.control_room.stats import Stats
-from tools.control_room.supervisor import Supervisor
 from tools.harness import wait_for
 
 
 @contextmanager
 def control_room(system, workers=1, restart_delay=1):
-    url = system.webhook_url
-    names = {system.endpoint_id(url): "orders"}
-    supervisor = Supervisor(system, workers, restart_delay)
-    load = Load(system, [url], jobs_per_second=2)  # not started: tests submit by hand
-    supervisor.start()
+    """The load starts paused, so tests decide which jobs exist."""
+    names = {system.webhook_url: "orders", f"{system.webhook_url}?customer=billing": "billing"}
+    room = Room(system, names, workers, restart_delay, jobs_per_second=0, lease_seconds=3)
+    room.start()
     try:
-        yield Stats(system, supervisor, load, names, lease_seconds=3)
+        yield room
     finally:
-        supervisor.stop()
+        room.stop()
 
 
-def submit(stats, payload, on_unknown="retry"):
-    job = stats.system.submit(stats.system.webhook_url, payload, on_unknown)
-    stats.load.accepted.append(job["id"])
+def submit(room, payload, on_unknown="retry"):
+    job = room.system.submit(room.system.webhook_url, payload, on_unknown)
+    room.load.accepted.append(job["id"])
     return job["id"]
 
 
 @pytest.fixture
 def idle(system):
     """A control room where three jobs were delivered and one was rejected."""
-    with control_room(system) as stats:
-        job_ids = [submit(stats, {}) for _ in range(3)]
-        submit(stats, {"receiver": "status=400"})
-        wait_for(lambda: stats.read()["totals"]["waiting"] == 0)
-        yield stats, job_ids
+    with control_room(system) as room:
+        job_ids = [submit(room, {}) for _ in range(3)]
+        submit(room, {"receiver": "status=400"})
+        wait_for(lambda: room.stats.read()["totals"]["waiting"] == 0)
+        yield room, job_ids
 
 
 def test_totals_match_the_database_when_idle(system, idle):
-    stats, _ = idle
+    room, _ = idle
     assert system.count_by_state() == {"succeeded": 3, "dead": 1}
-    assert stats.read()["totals"] == {
+    assert room.stats.read()["totals"] == {
         "accepted": 4, "delivered": 3, "waiting": 0, "needs_review": 0, "dead": 1,
         "lost": 0, "duplicates": 0,
     }
 
 
 def test_a_deleted_job_counts_as_lost(system, idle):
-    stats, job_ids = idle
+    room, job_ids = idle
     system.db.execute("DELETE FROM attempts WHERE job_id = %s", [job_ids[0]])
     system.db.execute("DELETE FROM jobs WHERE id = %s", [job_ids[0]])
-    assert stats.read()["totals"]["lost"] == 1
+    assert room.stats.read()["totals"]["lost"] == 1
 
 
 def test_a_success_the_receiver_never_saw_counts_as_lost(system, idle):
-    stats, job_ids = idle
+    room, job_ids = idle
     lines = system.receiver_log.read_text().splitlines(keepends=True)
     system.receiver_log.write_text("".join(line for line in lines if job_ids[0] not in line))
-    assert stats.read()["totals"]["lost"] == 1
+    assert room.stats.read()["totals"]["lost"] == 1
 
 
 def test_a_killed_worker_shows_as_crashed_then_its_job_recovers(system):
-    with control_room(system) as stats:
+    with control_room(system) as room:
         # Longer than the kill takes, but only for the first attempt.
-        job_id = submit(stats, {"receiver": "stall=0.8&times=1"})
+        job_id = submit(room, {"receiver": "stall=0.8&times=1"})
         wait_for(lambda: system.received(job_id))
-        stats.supervisor.workers[0].process.kill()
+        room.supervisor.workers[0].process.kill()
 
         [worker] = wait_for(
-            lambda: [w for w in stats.read()["workers"] if w["state"] == "crashed"]
+            lambda: [w for w in room.stats.read()["workers"] if w["state"] == "crashed"]
         )
         assert 0 < worker["restarts_in"] <= 1
         assert [(j["id"], j["from_previous_process"]) for j in worker["jobs"]] == [(job_id, False)]
 
         [worker] = wait_for(
-            lambda: [w for w in stats.read()["workers"] if w["state"] == "running"]
+            lambda: [w for w in room.stats.read()["workers"] if w["state"] == "running"]
         )
         # The lease lasts 3 seconds, so the old process's job is still waiting for it.
         assert [(j["id"], j["from_previous_process"]) for j in worker["jobs"]] == [(job_id, True)]
 
-        wait_for(lambda: stats.read()["totals"]["delivered"] == 1)
-        after = stats.read()
+        wait_for(lambda: room.stats.read()["totals"]["delivered"] == 1)
+        after = room.stats.read()
 
     kinds = [e["kind"] for e in after["events"]]
     assert kinds == ["recovered", "outcome_unknown", "restarted", "crashed"]
@@ -96,24 +94,27 @@ def test_a_killed_worker_shows_as_crashed_then_its_job_recovers(system):
 
 
 def test_pausing_and_resuming_an_endpoint_are_events(system):
-    with control_room(system) as stats:
+    with control_room(system) as room:
+        endpoint_id = next(iter(room.urls))
         for health in ("paused", "testing", "healthy"):
-            system.db.execute("UPDATE endpoints SET health = %s", [health])
-            events = stats.read()["events"]
+            system.db.execute(
+                "UPDATE endpoints SET health = %s WHERE id = %s", [health, endpoint_id]
+            )
+            events = room.stats.read()["events"]
     assert [e["kind"] for e in events] == ["resumed", "paused"]
 
 
-def request(app, method, path, **headers):
+def request(app, method, path, json=None, **headers):
     async def send():
         transport = httpx.ASGITransport(app)
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
-            return await client.request(method, path, headers=headers)
+            return await client.request(method, path, json=json, headers=headers)
 
     return asyncio.run(send())
 
 
 def test_the_page_and_its_files_are_served():
-    app = create_app(stats=None, supervisor=None)
+    app = create_app(room=None)
     page = request(app, "GET", "/")
     assert page.headers["content-type"].startswith("text/html")
     for name in ("app.js", "style.css"):
@@ -125,13 +126,13 @@ CONTROL = {"X-Control-Room": "1"}
 
 
 def test_killing_a_worker_through_the_api_recovers_its_job(system):
-    with control_room(system, workers=2) as stats:
-        app = create_app(stats, stats.supervisor)
+    with control_room(system, workers=2) as room:
+        app = create_app(room)
         read = lambda: request(app, "GET", "/stats").json()
-        job_id = submit(stats, {"receiver": "stall=0.8&times=1"})
+        job_id = submit(room, {"receiver": "stall=0.8&times=1"})
         wait_for(lambda: system.received(job_id))
         [n] = [w["n"] for w in read()["workers"] if w["jobs"]]
-        victim = stats.supervisor.workers[n - 1].process
+        victim = room.supervisor.workers[n - 1].process
 
         kill = f"/control/workers/{n}/kill"
         assert request(app, "POST", kill, **CONTROL).status_code == 204
@@ -151,8 +152,8 @@ def test_killing_a_worker_through_the_api_recovers_its_job(system):
 
 
 def test_other_websites_cannot_use_the_controls(system):
-    with control_room(system) as stats:
-        app = create_app(stats, stats.supervisor)
+    with control_room(system) as room:
+        app = create_app(room)
         kill = "/control/workers/1/kill"
         assert request(app, "POST", kill).status_code == 403
         assert request(app, "POST", kill, Host="evil.example", **CONTROL).status_code == 400
@@ -163,6 +164,86 @@ def test_other_websites_cannot_use_the_controls(system):
             **{"Access-Control-Request-Method": "POST"},
         )
         assert "access-control-allow-origin" not in asked.headers
-        assert stats.supervisor.workers[0].process.poll() is None
+        assert room.supervisor.workers[0].process.poll() is None
 
         assert request(app, "POST", "/control/workers/2/kill", **CONTROL).status_code == 404
+
+
+def control(room, path, json=None):
+    return request(create_app(room), "POST", f"/control/{path}", json, **CONTROL)
+
+
+def endpoint_card(room, name):
+    [card] = [e for e in room.stats.read()["endpoints"] if e["name"] == name]
+    return card
+
+
+def test_changing_the_behavior_affects_only_that_endpoint(system):
+    with control_room(system) as room:
+        orders, billing = room.urls
+        assert control(room, f"endpoints/{orders}/behavior", {"behavior": "500s"}).status_code == 204
+        assert endpoint_card(room, "orders")["behavior"] == "500s"
+        assert endpoint_card(room, "billing")["behavior"] == "OK"
+
+        broken = system.submit(room.urls[orders], {})["id"]
+        working = system.submit(room.urls[billing], {})["id"]
+        assert system.wait_until_final(working)["state"] == "succeeded"
+        wait_for(lambda: system.job(broken)["attempts"][0]["status_code"] == 500)
+
+        # Fixed again: the same job now gets through.
+        assert control(room, f"endpoints/{orders}/behavior", {"behavior": "OK"}).status_code == 204
+        assert system.wait_until_final(broken)["state"] == "succeeded"
+
+        assert control(room, f"endpoints/{orders}/behavior", {"behavior": "?"}).status_code == 422
+        assert control(room, "endpoints/999999/behavior", {"behavior": "OK"}).status_code == 404
+
+
+def test_load_and_burst(system):
+    with control_room(system) as room:
+        endpoint_id = next(iter(room.urls))
+        burst = control(room, "burst", {"endpoint_id": endpoint_id, "count": 20})
+        assert burst.json() == {"accepted": 20}
+        assert room.stats.read()["totals"]["accepted"] == 20  # the load is still paused
+
+        assert control(room, "load", {"jobs_per_second": 10}).status_code == 204
+        assert room.stats.read()["jobs_per_second"] == 10
+        wait_for(lambda: len(room.load.accepted) > 20)
+        assert room.stats.read()["totals"]["lost"] == 0
+
+        assert control(room, "load", {"jobs_per_second": 11}).status_code == 422
+        assert control(room, "burst", {"endpoint_id": endpoint_id, "count": 201}).status_code == 422
+        assert control(room, "burst", {"endpoint_id": 999999, "count": 1}).status_code == 404
+
+
+def test_reset_refuses_any_other_database(system, idle):
+    room, _ = idle
+    before = room.stats.read()
+    assert control(room, "reset").status_code == 409
+    after = room.stats.read()
+    assert after["totals"] == before["totals"]
+    assert after["workers"] == before["workers"]  # not even restarted
+
+
+def test_reset_starts_over_while_jobs_flow(system, monkeypatch):
+    monkeypatch.setattr(room_module, "DATABASE", system.db.info.dbname)
+    with control_room(system, workers=2) as room:
+        orders = next(iter(room.urls))
+        control(room, f"endpoints/{orders}/behavior", {"behavior": "Slow"})
+        control(room, "burst", {"endpoint_id": orders, "count": 20})
+        control(room, "load", {"jobs_per_second": 10})
+        wait_for(lambda: endpoint_card(room, "orders")["in_flight"] > 0)
+        old_ids = set(room.load.accepted)
+
+        assert control(room, "reset").status_code == 204
+        after = room.stats.read()
+        assert set(after["totals"].values()) == {0}
+        assert after["events"] == []
+        assert after["jobs_per_second"] == 0  # what this room started with
+        assert [(e["in_flight"], e["behavior"]) for e in after["endpoints"]] == [(0, "OK")] * 2
+
+        # The restarted workers deliver new jobs, and nothing old comes back.
+        new_id = submit(room, {})
+        assert system.wait_until_final(new_id)["state"] == "succeeded"
+        assert new_id not in old_ids
+        totals = room.stats.read()["totals"]
+        assert (totals["accepted"], totals["delivered"], totals["lost"]) == (1, 1, 0)
