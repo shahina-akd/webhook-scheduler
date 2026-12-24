@@ -1,4 +1,5 @@
-"""The claim -> deliver -> record loop. Each process runs several slots of it.
+"""The claim -> deliver -> record loop. Each process runs several slots of it, plus a
+reaper that recovers jobs whose worker disappeared.
 
 Run with: python -m scheduler.worker
 Stop with SIGTERM or Ctrl-C: it stops claiming, finishes its current jobs, and exits.
@@ -14,7 +15,7 @@ import socket
 import httpx
 
 from scheduler import config, queries
-from scheduler.delivery import deliver
+from scheduler.delivery import Result, deliver
 
 log = logging.getLogger("worker")
 
@@ -53,24 +54,53 @@ async def run_slot(client, stop):
             # while we wait for the receiver.
             job = await queries.claim_job(conn, WORKER_ID)
             if job is None:
-                await idle(stop)
+                # Jitter keeps the slots from all polling at the same moment.
+                await pause(stop, config.POLL_INTERVAL_SECONDS * random.uniform(0.5, 1.5))
                 continue
 
             result = await deliver(client, job)
             new_state, failure_increment, delay = decide(job, result)
-            await queries.finish_job(conn, job, result, new_state, failure_increment, delay)
+            still_owner = await queries.finish_job(
+                conn, job, result, new_state, failure_increment, delay
+            )
+            if not still_owner:
+                log.warning(
+                    "job %s attempt %d came back too late, ignored", job["id"], job["attempt"]
+                )
+                continue
             log.info(
                 "job %s attempt %d %s, now %s %s",
                 job["id"], job["attempt"], result.outcome, new_state, result.error or "",
             )
 
 
-async def idle(stop):
-    """Wait before polling again, but wake at once when asked to stop."""
-    # Jitter keeps the slots from all polling at the same moment.
-    delay = config.POLL_INTERVAL_SECONDS * random.uniform(0.5, 1.5)
+async def run_reaper(stop):
+    """Regularly recover every job whose lease has expired."""
+    async with await queries.connect() as conn:
+        while not stop.is_set():
+            if not await reap_one(conn):
+                await pause(stop, config.REAPER_INTERVAL_SECONDS)
+
+
+async def reap_one(conn):
+    """Recover one job, if there is one. One per transaction, so locks stay short."""
+    async with conn.transaction():
+        job = await queries.pick_expired(conn)
+        if job is None:
+            return False
+        # The worker may have died before, during, or after sending. Nobody can tell.
+        result = Result("unknown", error="worker disappeared before recording a result")
+        new_state, failure_increment, _ = decide(job, result)
+        # No delay: a crashed worker says nothing about the receiver's health.
+        await queries.finish_job(conn, job, result, new_state, failure_increment, 0)
+    log.warning("job %s attempt %d recovered, now %s", job["id"], job["attempt"], new_state)
+    return True
+
+
+async def pause(stop, seconds):
+    """Sleep, but wake at once when asked to stop."""
     try:
-        await asyncio.wait_for(stop.wait(), timeout=delay)
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
     except TimeoutError:
         pass
 
@@ -81,9 +111,10 @@ async def run():
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
 
-    async with httpx.AsyncClient() as client, asyncio.TaskGroup() as slots:
+    async with httpx.AsyncClient() as client, asyncio.TaskGroup() as tasks:
         for _ in range(config.WORKER_SLOTS):
-            slots.create_task(run_slot(client, stop))
+            tasks.create_task(run_slot(client, stop))
+        tasks.create_task(run_reaper(stop))
         log.info("worker %s started with %d slots", WORKER_ID, config.WORKER_SLOTS)
     log.info("worker stopped")
 

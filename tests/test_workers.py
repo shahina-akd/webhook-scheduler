@@ -1,12 +1,11 @@
 import signal
-import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from conftest import wait_for
+from holding_server import holding_server
+
+from tools.harness import wait_for
 
 
 def test_many_workers_deliver_each_job_once(system):
@@ -22,42 +21,13 @@ def test_many_workers_deliver_each_job_once(system):
     assert all(worker.poll() is None for worker in workers)
 
 
-@contextmanager
-def holding_server():
-    """Holds every request open until `release` is set, then answers 200."""
-    release = threading.Event()
-    arrived = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
-            arrived.append(self.headers["X-Event-Id"])
-            release.wait(10)
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}/", arrived, release
-    finally:
-        release.set()
-        server.shutdown()
-        server.server_close()
-
-
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
-def test_graceful_shutdown_loses_nothing(system, monkeypatch, sig):
-    # The normal test limit of 1s could end the delivery before we release it.
-    monkeypatch.setitem(system.env, "REQUEST_TIMEOUT_SECONDS", "10")
-
-    with holding_server() as (url, arrived, release):
-        worker = system.start_worker()
+def test_graceful_shutdown_loses_nothing(system, sig):
+    with holding_server() as (url, requests):
+        # The usual test limits could end the delivery before we release it.
+        worker = system.start_worker(REQUEST_TIMEOUT_SECONDS="30", LEASE_SECONDS="60")
         held_id = system.submit(url, {})["id"]
-        wait_for(lambda: arrived == [held_id])
+        wait_for(lambda: requests)
 
         worker.send_signal(sig)
         # Let the idle slots finish leaving: only the busy slot's connection remains.
@@ -65,12 +35,12 @@ def test_graceful_shutdown_loses_nothing(system, monkeypatch, sig):
         waiting_id = system.submit(system.webhook_url, {})["id"]
         assert worker.poll() is None  # still finishing its job
 
-        release.set()
+        requests[0].release.set()
         assert worker.wait(timeout=10) == 0
 
     held = system.job(held_id)
     assert held["state"] == "succeeded", held["attempts"]
-    assert arrived == [held_id]
+    assert [r.event_id for r in requests] == [held_id]
     # The stopping worker did not claim new work. The next worker picks it up.
     assert system.job(waiting_id)["state"] == "queued"
     system.start_worker()

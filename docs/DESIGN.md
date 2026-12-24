@@ -265,7 +265,8 @@ WHERE job_id = %(job_id)s AND attempt = %(attempt)s;
 ```
 
 **If it returns nothing,** the lease was lost. Save the late status for debugging, and
-do not touch the job or the endpoint.
+do not touch the job or the endpoint. The late status is often empty: a worker that was
+frozen past its own request limit times out as soon as it wakes.
 
 ```sql
 -- name: log_late_result

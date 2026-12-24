@@ -1,6 +1,6 @@
 # Roadmap
 
-**Current stage: 4** (not started)
+**Current stage: 5** (not started)
 
 Each stage ends with a working system. Finish and verify one before starting the next.
 `DESIGN.md` describes the end state, so take only what the current stage lists.
@@ -108,17 +108,17 @@ fixes this. Do not patch it early.
 **Schema:** add `lease_expires_at` to `jobs` and `late_status_code` to `attempts`.
 
 **Build:**
-- [ ] A 30-second lease, set on claim
-- [ ] The ownership check on every result (DESIGN.md section 7)
-- [ ] A reaper loop in every worker process (DESIGN.md section 8)
-- [ ] Late results are logged but never change the job
-- [ ] A first version of `tools/chaos.py` that kills and restarts workers
+- [x] A 30-second lease, set on claim
+- [x] The ownership check on every result (DESIGN.md section 7)
+- [x] A reaper loop in every worker process (DESIGN.md section 8)
+- [x] Late results are logged but never change the job
+- [x] A first version of `tools/chaos.py` that kills and restarts workers
 
 **Done when:**
-- [ ] `SIGKILL` during a delivery: the job recovers within about 35 seconds
-- [ ] `SIGSTOP` for 40 seconds, then `SIGCONT`: the old worker's result is rejected
-- [ ] 1,000 jobs with random kills all reach a final state
-- [ ] Removing the ownership check makes a test fail
+- [x] `SIGKILL` during a delivery: the job recovers within about 35 seconds
+- [x] `SIGSTOP` for 40 seconds, then `SIGCONT`: the old worker's result is rejected
+- [x] 1,000 jobs with random kills all reach a final state
+- [x] Removing the ownership check makes a test fail
 
 **Put the project on your resume now.** Everything after this makes it stronger.
 

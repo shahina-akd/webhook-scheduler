@@ -45,7 +45,8 @@ scheduler/
   config.py      timeouts, limits, intervals
   migrate.py     applies migrations/*.sql in order
 migrations/      001_....sql, 002_....sql
-tools/           receiver.py (test receiver), chaos.py (later)
+tools/           receiver.py (test receiver), chaos.py (kills and freezes workers),
+                 harness.py (starts the whole system for the tests and chaos.py)
 tests/
 docs/
 ```
@@ -63,6 +64,7 @@ uvicorn scheduler.api:app --reload
 python -m scheduler.worker
 python -m tools.receiver
 pytest
+python -m tools.chaos            # about 45 s, uses its own database
 ```
 
 ## Rules that must not be broken

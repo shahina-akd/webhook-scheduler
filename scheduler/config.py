@@ -13,6 +13,13 @@ REQUEST_TIMEOUT_SECONDS = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "10"))
 # not connect" (safe to retry) from "connected but got no answer" (unknown).
 CONNECT_TIMEOUT_SECONDS = float(os.environ.get("CONNECT_TIMEOUT_SECONDS", "4"))
 
+# How long a worker owns a job it claimed. Must be comfortably longer than the request
+# limit, or healthy workers would lose jobs they are still sending.
+LEASE_SECONDS = float(os.environ.get("LEASE_SECONDS", "30"))
+
+# How often each worker looks for jobs whose lease has expired.
+REAPER_INTERVAL_SECONDS = float(os.environ.get("REAPER_INTERVAL_SECONDS", "5"))
+
 # The wait after a job's first failure. It doubles with each failure, up to the maximum.
 BACKOFF_BASE_SECONDS = float(os.environ.get("BACKOFF_BASE_SECONDS", "5"))
 BACKOFF_MAX_SECONDS = float(os.environ.get("BACKOFF_MAX_SECONDS", "3600"))

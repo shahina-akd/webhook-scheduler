@@ -3,11 +3,11 @@ from datetime import datetime
 
 import httpx
 import pytest
-from conftest import wait_for
 
 from scheduler import config
 from scheduler.delivery import Result, parse_retry_after
 from scheduler.worker import decide
+from tools.harness import wait_for
 
 
 def outcomes(job):

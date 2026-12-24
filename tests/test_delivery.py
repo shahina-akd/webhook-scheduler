@@ -4,7 +4,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from conftest import free_port, wait_for
+from tools.harness import free_port, wait_for
 
 
 def test_job_is_delivered(system, worker):

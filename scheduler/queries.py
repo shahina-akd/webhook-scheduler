@@ -56,7 +56,8 @@ async def get_job(conn, job_id):
 async def get_attempts(conn, job_id):
     cur = await conn.execute(
         """
-        SELECT attempt, worker_id, started_at, finished_at, outcome, status_code, error
+        SELECT attempt, worker_id, started_at, finished_at, outcome, status_code, error,
+               late_status_code
         FROM attempts
         WHERE job_id = %(id)s
         ORDER BY attempt
@@ -80,7 +81,8 @@ async def claim_job(conn, worker_id):
             UPDATE jobs
             SET state = 'running',
                 attempt = attempt + 1,
-                worker_id = %(worker_id)s
+                worker_id = %(worker_id)s,
+                lease_expires_at = now() + make_interval(secs => %(lease_seconds)s)
             WHERE id = (
               SELECT id FROM jobs
               WHERE state = 'queued' AND run_at <= now()
@@ -90,7 +92,7 @@ async def claim_job(conn, worker_id):
             )
             RETURNING *
             """,
-            {"worker_id": worker_id},
+            {"worker_id": worker_id, "lease_seconds": config.LEASE_SECONDS},
         )
         job = await cur.fetchone()
         if job is not None:
@@ -105,9 +107,14 @@ async def claim_job(conn, worker_id):
 
 
 async def finish_job(conn, job, result, new_state, failure_increment, delay_seconds):
-    """Record how the attempt went and what happens to the job, in one transaction."""
+    """Record how the attempt went and what happens to the job, in one transaction.
+
+    Returns False if this attempt no longer owns the job. That happens when a worker
+    froze for so long that its lease expired and the reaper took the job away. Then the
+    job is left alone, and only the late status is saved, for debugging.
+    """
     async with conn.transaction():
-        await conn.execute(
+        cur = await conn.execute(
             """
             UPDATE jobs
             SET state = %(new_state)s,
@@ -116,16 +123,36 @@ async def finish_job(conn, job, result, new_state, failure_increment, delay_seco
                          THEN now() + make_interval(secs => %(delay_seconds)s)
                          ELSE run_at END,
                 worker_id = NULL,
+                lease_expires_at = NULL,
                 finished_at = CASE WHEN %(new_state)s = 'queued' THEN NULL ELSE now() END
             WHERE id = %(id)s
+              AND state = 'running'
+              AND worker_id = %(worker_id)s
+              AND attempt = %(attempt)s
             """,
             {
                 "id": job["id"],
+                "worker_id": job["worker_id"],
+                "attempt": job["attempt"],
                 "new_state": new_state,
                 "failure_increment": failure_increment,
                 "delay_seconds": delay_seconds,
             },
         )
+        if cur.rowcount == 0:
+            await conn.execute(
+                """
+                UPDATE attempts SET late_status_code = %(status_code)s
+                WHERE job_id = %(id)s AND attempt = %(attempt)s
+                """,
+                {
+                    "id": job["id"],
+                    "attempt": job["attempt"],
+                    "status_code": result.status_code,
+                },
+            )
+            return False
+
         await conn.execute(
             """
             UPDATE attempts
@@ -143,3 +170,22 @@ async def finish_job(conn, job, result, new_state, failure_increment, delay_seco
                 "error": result.error,
             },
         )
+    return True
+
+
+async def pick_expired(conn):
+    """Lock and return one job whose worker let its lease expire, or None.
+
+    Call this inside a transaction, and finish the job in that same transaction. SKIP
+    LOCKED lets several reapers run at once without recovering the same job twice.
+    """
+    cur = await conn.execute(
+        """
+        SELECT * FROM jobs
+        WHERE state = 'running' AND lease_expires_at < now()
+        ORDER BY lease_expires_at
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+        """
+    )
+    return await cur.fetchone()
