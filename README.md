@@ -8,13 +8,22 @@ receivers, and receivers that are down for days.
 visible final state: `succeeded`, `dead`, or `unknown`.
 
 ```mermaid
+%%{init: {"theme": "base", "themeVariables": {
+  "darkMode": true, "background": "#101010",
+  "primaryColor": "#191919", "primaryTextColor": "#efefef", "primaryBorderColor": "#9c9c9c",
+  "textColor": "#efefef", "lineColor": "#9c9c9c", "edgeLabelBackground": "#101010",
+  "clusterBkg": "#101010", "clusterBorder": "#383838"
+}}}%%
 flowchart LR
-  client[Client] -->|POST /jobs| api[API]
-  api --> pg[(Postgres)]
-  pg <-->|claim, record| w1[Worker 1]
-  pg <-->|claim, record| wn[Worker N]
-  w1 -->|signed POST| e1[Customer endpoint A]
-  wn -->|signed POST| e2[Customer endpoint B]
+  subgraph panel[" "]
+    direction LR
+    client[Client] -->|POST /jobs| api[API]
+    api --> pg[(Postgres)]
+    pg <-->|claim, record| w1[Worker 1]
+    pg <-->|claim, record| wn[Worker N]
+    w1 -->|signed POST| e1[Customer endpoint A]
+    wn -->|signed POST| e2[Customer endpoint B]
+  end
 ```
 
 The API only stores jobs. Workers claim them, send them, and record the result. They
@@ -37,7 +46,7 @@ reaper, which recovers jobs from workers that disappeared.
 ## Watch it recover
 
 ![The control room. A worker is killed in the middle of a delivery. Its lease runs out, and
-another worker delivers the job.](docs/control-room.gif)
+another worker delivers the job.](docs/control-room-dark.gif)
 
 Killing a worker mid-delivery. Its job is recovered by another worker after the lease
 expires. The leases are shortened to 8 seconds for the demo.
