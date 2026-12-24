@@ -52,10 +52,12 @@ docs/
 
 ## Commands
 
-Stage 1 must make these work. Update this section if they change.
+Update this section if they change.
 
 ```
-docker compose up -d postgres
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+docker compose up -d --wait postgres
 python -m scheduler.migrate
 uvicorn scheduler.api:app --reload
 python -m scheduler.worker

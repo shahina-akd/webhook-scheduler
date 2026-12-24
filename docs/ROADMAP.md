@@ -1,6 +1,6 @@
 # Roadmap
 
-**Current stage: 1**
+**Current stage: 2** (not started)
 
 Each stage ends with a working system. Finish and verify one before starting the next.
 `DESIGN.md` describes the end state, so take only what the current stage lists.
@@ -38,13 +38,13 @@ CREATE TABLE jobs (
 ```
 
 **Build:**
-- [ ] `docker-compose.yml` with Postgres, and a small migration runner
-- [ ] `POST /jobs` with `{url, payload}` returns `202` and the job
-- [ ] `GET /jobs/{id}` returns the job, or `404`
-- [ ] One worker that handles one job at a time and polls every second when idle
-- [ ] 2xx becomes `succeeded`. Anything else becomes `dead`, with the error saved
-- [ ] 10-second limit on the whole request
-- [ ] `tools/receiver.py` logs every event ID it receives
+- [x] `docker-compose.yml` with Postgres, and a small migration runner
+- [x] `POST /jobs` with `{url, payload}` returns `202` and the job
+- [x] `GET /jobs/{id}` returns the job, or `404`
+- [x] One worker that handles one job at a time and polls every second when idle
+- [x] 2xx becomes `succeeded`. Anything else becomes `dead`, with the error saved
+- [x] 10-second limit on the whole request
+- [x] `tools/receiver.py` logs every event ID it receives
 
 **Leave out:** retries, multiple workers, idempotency keys, leases, endpoints.
 
@@ -52,9 +52,9 @@ CREATE TABLE jobs (
 fixes this. Do not patch it early.
 
 **Done when:**
-- [ ] A submitted job reaches the receiver and shows `succeeded`
-- [ ] A job sent to a closed port shows `dead` with a useful error
-- [ ] The worker keeps running after a failed job
+- [x] A submitted job reaches the receiver and shows `succeeded`
+- [x] A job sent to a closed port shows `dead` with a useful error
+- [x] The worker keeps running after a failed job
 
 ---
 
