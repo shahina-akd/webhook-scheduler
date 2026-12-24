@@ -32,8 +32,15 @@ IDLE_TRANSACTION_TIMEOUT_SECONDS = float(os.environ.get("IDLE_TRANSACTION_TIMEOU
 BACKOFF_BASE_SECONDS = float(os.environ.get("BACKOFF_BASE_SECONDS", "5"))
 BACKOFF_MAX_SECONDS = float(os.environ.get("BACKOFF_MAX_SECONDS", "3600"))
 
-# The longest Retry-After we respect.
-RETRY_AFTER_MAX_SECONDS = float(os.environ.get("RETRY_AFTER_MAX_SECONDS", 3 * 24 * 3600))
+# A job still queued after this long becomes dead. Also the longest Retry-After we respect.
+JOB_EXPIRY_SECONDS = float(os.environ.get("JOB_EXPIRY_SECONDS", 3 * 24 * 3600))
+
+# Pause an endpoint after this many "down" results in a row.
+PAUSE_AFTER_FAILURES = int(os.environ.get("PAUSE_AFTER_FAILURES", "5"))
+
+# How long a paused endpoint is left alone between test sends. Must be longer than the
+# lease, so every request from before the pause is settled when the first test goes out.
+TEST_INTERVAL_SECONDS = float(os.environ.get("TEST_INTERVAL_SECONDS", "120"))
 
 # How many jobs one worker process handles at the same time.
 WORKER_SLOTS = int(os.environ.get("WORKER_SLOTS", "10"))

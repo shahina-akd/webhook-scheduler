@@ -23,6 +23,7 @@ class Result:
     error: str | None = None
     can_retry: bool = True  # False when the receiver rejected the webhook for good
     retry_after: float = 0  # seconds the receiver asked us to wait
+    endpoint_looks: str = "up"  # 'up', 'down', or 'no evidence'
 
 
 def build_request(job):
@@ -61,13 +62,14 @@ async def deliver(client, job):
             )
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
         # Nothing was sent, so this is a definite failure.
-        return Result("failed", error=f"{type(exc).__name__}: {exc}")
+        return Result("failed", error=f"{type(exc).__name__}: {exc}", endpoint_looks="down")
     except TimeoutError:
-        return Result("unknown", error=f"timed out after {config.REQUEST_TIMEOUT_SECONDS:g}s")
+        error = f"timed out after {config.REQUEST_TIMEOUT_SECONDS:g}s"
+        return Result("unknown", error=error, endpoint_looks="down")
     except Exception as exc:
         # Deliberately broad. The receiver may have the webhook, and one bad job must
         # not stop the worker.
-        return Result("unknown", error=f"{type(exc).__name__}: {exc}")
+        return Result("unknown", error=f"{type(exc).__name__}: {exc}", endpoint_looks="down")
 
     return classify_response(response)
 
@@ -80,8 +82,11 @@ def classify_response(response):
     error = f"receiver returned {status}"
     if status == 429:
         return Result("failed", status, error, retry_after=parse_retry_after(response.headers))
-    if status == 408 or status >= 500:
+    if status == 408:
         return Result("failed", status, error)
+    if status >= 500:
+        return Result("failed", status, error, endpoint_looks="down")
+    # A rejection is about this webhook. The endpoint itself is up and answering.
     return Result("failed", status, error, can_retry=False)
 
 
@@ -100,4 +105,4 @@ def parse_retry_after(headers):
             seconds = (until - parsedate_to_datetime(headers.get("Date", ""))).total_seconds()
         except (ValueError, TypeError):
             return 0
-    return min(max(seconds, 0), config.RETRY_AFTER_MAX_SECONDS)
+    return min(max(seconds, 0), config.JOB_EXPIRY_SECONDS)

@@ -19,6 +19,9 @@ SETTINGS = {
     "REAPER_INTERVAL_SECONDS": "0.2",
     "POLL_INTERVAL_SECONDS": "0.05",
     "BACKOFF_BASE_SECONDS": "0.01",
+    # Off, except in the circuit breaker tests. Otherwise a test about retries would have
+    # its endpoint paused halfway.
+    "PAUSE_AFTER_FAILURES": "1000000",
 }
 
 

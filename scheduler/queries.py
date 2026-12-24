@@ -92,8 +92,8 @@ async def get_job(conn, job_id):
 async def get_attempts(conn, job_id):
     cur = await conn.execute(
         """
-        SELECT attempt, worker_id, started_at, finished_at, outcome, status_code, error,
-               late_status_code
+        SELECT attempt, worker_id, started_at, finished_at, is_test, outcome, status_code,
+               error, late_status_code
         FROM attempts
         WHERE job_id = %(id)s
         ORDER BY attempt
@@ -106,37 +106,48 @@ async def get_attempts(conn, job_id):
 async def claim_job(conn, worker_id):
     """Claim a job and record that an attempt started.
 
-    Returns the job with its endpoint's url and secret, or None if there is nothing to do.
+    Returns the job with its endpoint's url and secret, and whether this is a test send to
+    a paused endpoint. Returns None if there is nothing to do.
     """
     while True:
         async with conn.transaction():
             endpoint = await pick_endpoint(conn)
             if endpoint is None:
                 return None
-            job = await take_job(conn, endpoint["id"], worker_id)
+            job = await take_job(conn, endpoint, worker_id)
             if job is None:
                 continue  # another worker took its last due job just before we locked it
 
             await conn.execute(
                 """
                 UPDATE endpoints
-                SET in_flight = in_flight + 1, last_claimed_at = now()
+                SET in_flight = in_flight + 1,
+                    last_claimed_at = now(),
+                    health = CASE WHEN %(is_test)s THEN 'testing' ELSE health END
                 WHERE id = %(id)s
                 """,
-                {"id": endpoint["id"]},
+                {"id": endpoint["id"], "is_test": endpoint["is_test"]},
             )
             await conn.execute(
                 """
-                INSERT INTO attempts (job_id, attempt, worker_id)
-                VALUES (%(id)s, %(attempt)s, %(worker_id)s)
+                INSERT INTO attempts (job_id, attempt, worker_id, is_test)
+                VALUES (%(id)s, %(attempt)s, %(worker_id)s, %(is_test)s)
                 """,
-                {"id": job["id"], "attempt": job["attempt"], "worker_id": worker_id},
+                {
+                    "id": job["id"],
+                    "attempt": job["attempt"],
+                    "worker_id": worker_id,
+                    "is_test": endpoint["is_test"],
+                },
             )
-            return job | {"url": endpoint["url"], "secret": endpoint["secret"]}
+            return job | {key: endpoint[key] for key in ("url", "secret", "is_test")}
 
 
 async def pick_endpoint(conn):
     """Lock the endpoint that was served least recently, has work due, and is under its cap.
+
+    A paused endpoint only qualifies when its next test is due. Claiming then moves it to
+    `testing`, which never qualifies, so only one test runs at a time.
 
     The lock makes checking the cap and raising in_flight one step. SKIP LOCKED moves on
     to another endpoint instead of waiting. NO KEY leaves room for the lock that
@@ -144,9 +155,11 @@ async def pick_endpoint(conn):
     """
     cur = await conn.execute(
         """
-        SELECT e.id, e.url, e.secret
+        SELECT e.id, e.url, e.secret, (e.health = 'paused') AS is_test
         FROM endpoints e
         WHERE e.in_flight < e.max_in_flight
+          AND (e.health = 'healthy'
+               OR (e.health = 'paused' AND e.next_test_at <= now()))
           AND EXISTS (SELECT 1 FROM jobs j
                       WHERE j.endpoint_id = e.id
                         AND j.state = 'queued' AND j.run_at <= now())
@@ -158,8 +171,11 @@ async def pick_endpoint(conn):
     return await cur.fetchone()
 
 
-async def take_job(conn, endpoint_id, worker_id):
+async def take_job(conn, endpoint, worker_id):
     """Take the endpoint's job that has been due the longest.
+
+    A test is likely to fail, so it prefers a job with policy `retry`. A `stop` job could
+    end as `unknown`.
 
     Finishing a job locks the job and then its endpoint, the opposite order from
     claiming. SKIP LOCKED is what prevents a deadlock: we never wait for a job here.
@@ -175,14 +191,15 @@ async def take_job(conn, endpoint_id, worker_id):
           SELECT id FROM jobs
           WHERE endpoint_id = %(endpoint_id)s
             AND state = 'queued' AND run_at <= now()
-          ORDER BY run_at
+          ORDER BY (%(is_test)s AND on_unknown = 'stop'), run_at
           LIMIT 1
           FOR UPDATE SKIP LOCKED
         )
         RETURNING *
         """,
         {
-            "endpoint_id": endpoint_id,
+            "endpoint_id": endpoint["id"],
+            "is_test": endpoint["is_test"],
             "worker_id": worker_id,
             "lease_seconds": config.LEASE_SECONDS,
         },
@@ -238,10 +255,7 @@ async def finish_job(conn, job, result, new_state, failure_increment, delay_seco
             return False
 
         # We moved the job out of `running`, so we give its place at the endpoint back.
-        await conn.execute(
-            "UPDATE endpoints SET in_flight = in_flight - 1 WHERE id = %(id)s",
-            {"id": job["endpoint_id"]},
-        )
+        await release_endpoint(conn, job["endpoint_id"], result.endpoint_looks)
         await conn.execute(
             """
             UPDATE attempts
@@ -262,6 +276,61 @@ async def finish_job(conn, job, result, new_state, failure_increment, delay_seco
     return True
 
 
+async def release_endpoint(conn, endpoint_id, looks):
+    """Give back one place at the endpoint, and update its health from what we learned."""
+    if looks == "up":
+        changes = """
+            health = 'healthy', failure_streak = 0, next_test_at = NULL
+        """
+    elif looks == "down":
+        # Every expression sees the row as it was before this update. A late "down" from
+        # before the pause does not postpone a test that is already planned.
+        changes = """
+            failure_streak = failure_streak + 1,
+            next_test_at = CASE
+              WHEN health = 'testing'
+                OR (health = 'healthy' AND failure_streak + 1 >= %(threshold)s)
+              THEN now() + make_interval(secs => %(test_interval)s)
+              ELSE next_test_at END,
+            health = CASE
+              WHEN health = 'testing' OR failure_streak + 1 >= %(threshold)s
+              THEN 'paused' ELSE health END
+        """
+    else:
+        # The worker crashed. If this was the test, plan another one right away, or the
+        # endpoint would stay in `testing` forever.
+        changes = """
+            next_test_at = CASE WHEN health = 'testing' THEN now() ELSE next_test_at END,
+            health = CASE WHEN health = 'testing' THEN 'paused' ELSE health END
+        """
+    await conn.execute(
+        f"UPDATE endpoints SET in_flight = in_flight - 1, {changes} WHERE id = %(id)s",
+        {
+            "id": endpoint_id,
+            "threshold": config.PAUSE_AFTER_FAILURES,
+            "test_interval": config.TEST_INTERVAL_SECONDS,
+        },
+    )
+
+
+async def expire_old_jobs(conn):
+    """Give up on jobs that have been queued for too long. Returns how many."""
+    cur = await conn.execute(
+        """
+        UPDATE jobs SET state = 'dead', finished_at = now()
+        WHERE id IN (
+          SELECT id FROM jobs
+          WHERE state = 'queued'
+            AND created_at < now() - make_interval(secs => %(expiry_seconds)s)
+          LIMIT 500
+          FOR UPDATE SKIP LOCKED
+        )
+        """,
+        {"expiry_seconds": config.JOB_EXPIRY_SECONDS},
+    )
+    return cur.rowcount
+
+
 async def pick_expired(conn):
     """Lock and return one job whose worker let its lease expire, or None.
 
@@ -270,11 +339,13 @@ async def pick_expired(conn):
     """
     cur = await conn.execute(
         """
-        SELECT * FROM jobs
-        WHERE state = 'running' AND lease_expires_at < now()
-        ORDER BY lease_expires_at
+        SELECT j.*, a.is_test
+        FROM jobs j
+        JOIN attempts a ON a.job_id = j.id AND a.attempt = j.attempt
+        WHERE j.state = 'running' AND j.lease_expires_at < now()
+        ORDER BY j.lease_expires_at
         LIMIT 1
-        FOR UPDATE SKIP LOCKED
+        FOR UPDATE OF j SKIP LOCKED
         """
     )
     return await cur.fetchone()

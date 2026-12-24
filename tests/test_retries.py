@@ -113,7 +113,12 @@ def test_retry_after_delays_the_next_attempt(system, worker):
 
 
 def job_with(failure_count, on_unknown="retry"):
-    return {"failure_count": failure_count, "max_failures": 20, "on_unknown": on_unknown}
+    return {
+        "failure_count": failure_count,
+        "max_failures": 20,
+        "on_unknown": on_unknown,
+        "is_test": False,
+    }
 
 
 @pytest.mark.parametrize(
@@ -144,7 +149,7 @@ def test_the_longer_of_backoff_and_retry_after_wins():
         ({"Retry-After": "Wed, 21 Oct 2026 07:28:30 GMT"}, 0),  # nothing to compare with
         ({"Retry-After": "-5"}, 0),
         ({"Retry-After": "soon"}, 0),
-        ({"Retry-After": "9" * 30}, config.RETRY_AFTER_MAX_SECONDS),
+        ({"Retry-After": "9" * 30}, config.JOB_EXPIRY_SECONDS),
         ({}, 0),
     ],
 )

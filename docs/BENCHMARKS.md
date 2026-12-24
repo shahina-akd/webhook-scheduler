@@ -20,7 +20,8 @@ last fast job was submitted. Calculated, not measured: 5,000 jobs of 10 seconds 
 20 slots would have kept them waiting for about 42 minutes.
 
 **Method:** `python -m tools.fairness`. Two workers with 10 slots each and the default
-settings. The slow endpoint takes at least the full 10-second request limit. After 5
+settings. (Since stage 6 the script turns the circuit breaker off, because it would pause
+the slow endpoint.) The slow endpoint takes at least the full 10-second request limit. After 5
 seconds, 20 fast jobs are submitted, one every 0.5 seconds. Queue delay is the first
 attempt's `started_at` minus the job's `created_at`, both from Postgres. For "before",
 the same script ran against the stage 4 code, with only the column name changed.

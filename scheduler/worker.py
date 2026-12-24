@@ -1,5 +1,5 @@
 """The claim -> deliver -> record loop. Each process runs several slots of it, plus a
-reaper that recovers jobs whose worker disappeared.
+reaper that recovers jobs whose worker disappeared and expires old ones.
 
 Run with: python -m scheduler.worker
 Stop with SIGTERM or Ctrl-C: it stops claiming, finishes its current jobs, and exits.
@@ -31,6 +31,10 @@ def decide(job, result):
         return "unknown", 0, 0
     if not result.can_retry:
         return "dead", 0, 0
+    if job["is_test"]:
+        # We chose this job to find out whether the endpoint is back. That should not
+        # use up the job's own retries.
+        return "queued", 0, max(config.TEST_INTERVAL_SECONDS, result.retry_after)
 
     failures = job["failure_count"] + 1
     if failures >= job["max_failures"]:
@@ -75,9 +79,11 @@ async def run_slot(client, stop):
 
 
 async def run_reaper(stop):
-    """Regularly recover every job whose lease has expired."""
+    """Regularly recover every job whose lease has expired, and expire old jobs."""
     async with await queries.connect() as conn:
         while not stop.is_set():
+            if expired := await queries.expire_old_jobs(conn):
+                log.warning("%d jobs were queued for too long, now dead", expired)
             if not await reap_one(conn):
                 await pause(stop, config.REAPER_INTERVAL_SECONDS)
 
@@ -89,7 +95,11 @@ async def reap_one(conn):
         if job is None:
             return False
         # The worker may have died before, during, or after sending. Nobody can tell.
-        result = Result("unknown", error="worker disappeared before recording a result")
+        result = Result(
+            "unknown",
+            error="worker disappeared before recording a result",
+            endpoint_looks="no evidence",
+        )
         new_state, failure_increment, _ = decide(job, result)
         # No delay: a crashed worker says nothing about the receiver's health.
         await queries.finish_job(conn, job, result, new_state, failure_increment, 0)

@@ -6,8 +6,12 @@ URL can ask for trouble:
   ?status=500           answer with this status
   ?stall=15             wait this many seconds before answering
   ?close=1              close the connection without answering
+  ?down_for=10          answer 503 for 10 seconds, starting at this URL's first request
   &times=2              misbehave for each event's first 2 requests, then return 200
   &retry_after=30       add a Retry-After header while misbehaving
+
+One event can ask for trouble of its own, whatever its URL says, with a payload like
+{"receiver": "status=500&times=2"}.
 
 To test a refused connection, use a port where nothing is listening.
 
@@ -33,9 +37,12 @@ class Handler(BaseHTTPRequestHandler):
         event_id = self.headers.get("X-Event-Id")
         url = urlsplit(self.path)
 
-        options = dict(parse_qsl(url.query))
+        options = dict(parse_qsl(url.query + "&" + asked_by_payload(body)))
         if self.server.count_request(event_id) > int(options.get("times", 10**9)):
             options = {}  # done misbehaving
+        if "down_for" in options:
+            down = self.server.age_of(self.path) < float(options["down_for"])
+            options = {"status": "503"} if down else options
 
         if "close" in options:
             status = None
@@ -74,6 +81,11 @@ class Handler(BaseHTTPRequestHandler):
         pass  # we print our own line
 
 
+def asked_by_payload(body):
+    payload = json.loads(body) if body else None
+    return payload.get("receiver", "") if isinstance(payload, dict) else ""
+
+
 class Server(ThreadingHTTPServer):
     # The default backlog of 5 refuses connections when many workers send at once.
     request_queue_size = 128
@@ -83,11 +95,17 @@ class Server(ThreadingHTTPServer):
         self.log_path = log_path
         self.lock = threading.Lock()
         self.requests_per_event = Counter()
+        self.first_request = {}  # by path
 
     def count_request(self, event_id):
         with self.lock:
             self.requests_per_event[event_id] += 1
             return self.requests_per_event[event_id]
+
+    def age_of(self, path):
+        """Seconds since the first request to this path."""
+        with self.lock:
+            return time.monotonic() - self.first_request.setdefault(path, time.monotonic())
 
     def record(self, entry):
         line = json.dumps(entry)

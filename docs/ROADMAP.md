@@ -1,6 +1,6 @@
 # Roadmap
 
-**Current stage: 6** (not started)
+**Current stage: 7** (not started)
 
 Each stage ends with a working system. Finish and verify one before starting the next.
 `DESIGN.md` describes the end state, so take only what the current stage lists.
@@ -153,14 +153,14 @@ fixes this. Do not patch it early.
 `is_test` to `attempts`.
 
 **Build:**
-- [ ] The healthy, paused, and testing states (DESIGN.md section 9)
-- [ ] Test sends do not count toward a job's retry limit
-- [ ] Queued jobs older than 3 days become `dead`
+- [x] The healthy, paused, and testing states (DESIGN.md section 9)
+- [x] Test sends do not count toward a job's retry limit
+- [x] Queued jobs older than 3 days become `dead`
 
 **Done when:**
-- [ ] A dead endpoint gets paused, and then receives only occasional test sends
-- [ ] When it comes back, its preserved jobs are delivered without going over the cap
-- [ ] A worker killed during a test send does not leave the endpoint stuck in `testing`
+- [x] A dead endpoint gets paused, and then receives only occasional test sends
+- [x] When it comes back, its preserved jobs are delivered without going over the cap
+- [x] A worker killed during a test send does not leave the endpoint stuck in `testing`
 
 ---
 

@@ -31,11 +31,16 @@ SETTINGS = {
     "POLL_INTERVAL_SECONDS": "0.1",
     "BACKOFF_BASE_SECONDS": "0.1",
     "IDLE_TRANSACTION_TIMEOUT_SECONDS": "2",
+    "TEST_INTERVAL_SECONDS": "4",
 }
 FREEZE_SECONDS = 5  # longer than the lease plus the reaper interval
 
-# How the receiver behaves for a job. The stalls make it likely that a worker is hit in
-# the middle of a delivery.
+# Two of the ten customers are down for a while at first, long enough to be paused.
+CUSTOMERS = ["down_for=10&customer=0", "down_for=10&customer=1"]
+CUSTOMERS += [f"customer={n}" for n in range(2, 10)]
+
+# How the receiver behaves for one job. The stalls make it likely that a worker is hit
+# in the middle of a delivery.
 RECEIVER_BEHAVIOR = [
     "stall=0.3",
     "stall=0.8",
@@ -51,9 +56,9 @@ FINAL_STATES = {"succeeded", "dead", "unknown"}
 def submit_jobs(system, rng, count, seconds, accepted):
     """Submit jobs at a steady pace, so there is always work while the chaos runs."""
     for n in range(count):
-        # Three customers per behavior, so 18 endpoints.
-        url = f"{system.webhook_url}?{rng.choice(RECEIVER_BEHAVIOR)}&customer={rng.randrange(3)}"
-        accepted.append(system.submit(url, {"n": n}, rng.choice(["retry", "stop"]))["id"])
+        url = f"{system.webhook_url}?{rng.choice(CUSTOMERS)}"
+        payload = {"n": n, "receiver": rng.choice(RECEIVER_BEHAVIOR)}
+        accepted.append(system.submit(url, payload, rng.choice(["retry", "stop"]))["id"])
         time.sleep(seconds / count)
 
 
@@ -94,7 +99,7 @@ def cause_chaos(system, rng, workers, keep_going):
 
 
 def watch_counters(system, keep_going, problems):
-    """Invariant 7, checked all through the run. Returns how many times it looked."""
+    """Invariants 7 and 8, checked all through the run. Returns how many times it looked."""
     looks = 0
     with psycopg.connect(system.env["DATABASE_URL"], autocommit=True) as conn:
         while keep_going():
@@ -102,17 +107,18 @@ def watch_counters(system, keep_going, problems):
             rows = conn.execute(
                 """
                 SELECT * FROM (
-                  SELECT e.id, e.in_flight, e.max_in_flight,
+                  SELECT e.id, e.health, e.in_flight, e.max_in_flight,
                          (SELECT count(*) FROM jobs j
                           WHERE j.endpoint_id = e.id AND j.state = 'running') AS running
                   FROM endpoints e
                 ) counts
                 WHERE in_flight <> running OR in_flight > max_in_flight
+                   OR (health = 'testing' AND running = 0)
                 """
             ).fetchall()
-            for endpoint, in_flight, cap, running in rows:
+            for endpoint, health, in_flight, cap, running in rows:
                 problems.append(
-                    f"7. endpoint {endpoint} has in_flight {in_flight} (cap {cap}) "
+                    f"7/8. endpoint {endpoint} is {health} with in_flight {in_flight} (cap {cap}) "
                     f"but {running} running jobs"
                 )
             looks += 1
@@ -211,6 +217,8 @@ def main():
         [in_flight] = system.db.execute("SELECT sum(in_flight) FROM endpoints").fetchone()
         if in_flight != 0:
             problems.append(f"7. in_flight adds up to {in_flight} after every job finished")
+        if system.db.execute("SELECT 1 FROM endpoints WHERE health = 'testing'").fetchone():
+            problems.append("8. an endpoint is stuck in testing after every job finished")
         if len(accepted) != args.jobs:
             problems.append(f"only {len(accepted)} of {args.jobs} jobs were accepted")
         if any(w.poll() is not None and w not in ever_frozen for w in workers):
@@ -220,7 +228,7 @@ def main():
         jobs = {j["id"]: j for j in cur.execute("SELECT id::text, state, on_unknown FROM jobs")}
         attempts = cur.execute(
             """
-            SELECT job_id::text, attempt, outcome, error
+            SELECT job_id::text, attempt, outcome, error, is_test
             FROM attempts ORDER BY job_id, attempt
             """
         ).fetchall()
@@ -236,6 +244,7 @@ def main():
     print(f"jobs:       {len(accepted)} accepted, {dict(Counter(j['state'] for j in jobs.values()))}")
     print(f"chaos:      {done['kills']} kills, {done['freezes']} freezes, {done['restarts']} restarts")
     print(f"counters:   checked {looks} times")
+    print(f"test sends: {sum(a['is_test'] for a in attempts)} to paused endpoints")
     print(f"recovered:  {sum('disappeared' in (a['error'] or '') for a in attempts)} attempts")
     print(f"late:       {late_results} results ignored")
     print(f"duplicates: {sum(n - 1 for n in deliveries.values())} extra deliveries")

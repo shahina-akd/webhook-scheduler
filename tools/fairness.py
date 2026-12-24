@@ -3,7 +3,7 @@
 Run with: python -m tools.fairness
 
 Prints the queue delay of the fast customer's jobs: the time from submitting a job to
-starting its first attempt. Uses the real settings and its own database.
+starting its first attempt. Uses its own database, and the real settings except for the circuit breaker.
 """
 
 import argparse
@@ -13,6 +13,10 @@ import time
 from pathlib import Path
 
 from tools.harness import running_system
+
+# The slow customer's requests all time out, so the circuit breaker would pause it. Turn
+# that off, to measure what fairness does on its own.
+SETTINGS = {"PAUSE_AFTER_FAILURES": "1000000"}
 
 
 def main():
@@ -27,7 +31,7 @@ def main():
     logs = Path(tempfile.mkdtemp(prefix="fairness-"))
     with (
         open(logs / "processes.log", "w") as output,
-        running_system(args.database, logs / "receiver.log", {}, output) as system,
+        running_system(args.database, logs / "receiver.log", SETTINGS, output) as system,
     ):
         # Each slow request holds a slot for the full 10-second request limit.
         slow_url = f"{system.webhook_url}?stall=10"

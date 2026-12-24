@@ -376,6 +376,10 @@ healthy --5 "down" results in a row--> paused --test due--> testing
 
 - **Paused:** nothing is claimed until `next_test_at`. Jobs stay `queued`.
 - **Testing:** exactly one new job is sent. Its result decides what happens next.
+- The test interval must be longer than the lease. Then every request from before the pause
+  is settled before the first test, and a crash can only be the test's own.
+- An endpoint that never recovers never uses up its jobs' retries. They become `dead` when
+  they expire.
 - Requests already running when an endpoint is paused finish normally. A late "up" from
   one of them also makes the endpoint healthy, which is correct.
 
@@ -392,7 +396,7 @@ healthy --5 "down" results in a row--> paused --test due--> testing
 | Slots per worker | 10 | |
 | Cap per endpoint | 5 | |
 | Pause after | 5 "down" results | |
-| Test interval | 120 s | |
+| Test interval | 120 s | Must be longer than the lease |
 | Job expiry | 3 days | |
 
 Keep these in `config.py`, so tests can shorten them.
