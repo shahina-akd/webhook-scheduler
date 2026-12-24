@@ -99,3 +99,12 @@ returned 500s.
 **How:** `psycopg_pool` with up to 10 connections. Requests beyond that wait their turn.
 **Not in the workers:** each slot is busy with one job at a time for its whole life, so it
 simply keeps one connection.
+
+## 17. Metrics come from Postgres, written by hand
+**Why:** the useful numbers (jobs by state, waiting time, paused endpoints) are already in
+the database. Reading them there gives one correct answer however many workers run, and
+nothing is lost when a worker crashes.
+**Instead of:** `prometheus_client` in every worker, which would mean one more dependency,
+a port per process, and counters that restart at zero.
+**Cost:** each scrape counts rows, which gets slower as the tables grow. There are no
+histograms, so percentiles come from the benchmark instead.

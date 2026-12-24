@@ -13,7 +13,7 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field, HttpUrl, JsonValue
 
-from scheduler import queries
+from scheduler import metrics, queries
 
 pool = queries.create_pool()
 
@@ -98,3 +98,9 @@ async def read_job(job_id: UUID, conn: Conn):
     if job is None:
         raise HTTPException(404, "job not found")
     return job | {"attempts": await queries.get_attempts(conn, job_id)}
+
+
+@app.get("/metrics")
+async def read_metrics(conn: Conn):
+    text = metrics.render(await queries.get_metrics(conn))
+    return Response(text, media_type="text/plain; version=0.0.4")

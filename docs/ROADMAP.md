@@ -1,6 +1,6 @@
 # Roadmap
 
-**Current stage: 7** (not started)
+**Current stage: none.** All seven stages are finished.
 
 Each stage ends with a working system. Finish and verify one before starting the next.
 `DESIGN.md` describes the end state, so take only what the current stage lists.
@@ -169,14 +169,14 @@ fixes this. Do not patch it early.
 **Goal:** evidence that a stranger can check.
 
 **Build:**
-- [ ] The full chaos test and every invariant in TESTING.md
-- [ ] A benchmark: throughput, p50 and p99 queue delay, recovery time
-- [ ] Prometheus metrics
-- [ ] A README with a diagram, tradeoffs, results, and one bug the tests caught
+- [x] The full chaos test and every invariant in TESTING.md
+- [x] A benchmark: throughput, p50 and p99 queue delay, recovery time
+- [x] Prometheus metrics
+- [x] A README with a diagram, tradeoffs, results, and one bug the tests caught
 
 **Done when:**
-- [ ] A 10,000-job chaos run passes every invariant, three times in a row
-- [ ] Someone else can clone the repo and reproduce the results from the README
+- [x] A 10,000-job chaos run passes every invariant, three times in a row
+- [x] Someone else can clone the repo and reproduce the results from the README
 
 ---
 

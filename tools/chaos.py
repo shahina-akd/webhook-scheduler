@@ -1,6 +1,7 @@
 """Kills and freezes workers while they deliver jobs, then checks that nothing broke.
 
 Run with: python -m tools.chaos [--jobs 1000] [--workers 4] [--seconds 30] [--seed N]
+The full test: python -m tools.chaos --jobs 10000 --workers 6 --seconds 180
 
 Uses its own database, scheduler_chaos, which is recreated on every run. The invariants
 it checks are the ones in docs/TESTING.md.

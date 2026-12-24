@@ -349,3 +349,38 @@ async def pick_expired(conn):
         """
     )
     return await cur.fetchone()
+
+
+async def get_metrics(conn):
+    """Every metric in one query, so all the numbers come from the same moment.
+
+    The lists of values make a state with no rows show up as 0 instead of going missing.
+    """
+    cur = await conn.execute(
+        """
+        SELECT 'webhook_jobs' AS metric, 'state' AS label, v AS label_value,
+               count(j.id)::float8 AS value
+        FROM unnest(ARRAY['queued','running','succeeded','dead','unknown']) v
+        LEFT JOIN jobs j ON j.state = v
+        GROUP BY v
+        UNION ALL
+        SELECT 'webhook_attempts_total', 'outcome', v, count(a.job_id)
+        FROM unnest(ARRAY['succeeded','failed','unknown']) v
+        LEFT JOIN attempts a ON a.outcome = v
+        GROUP BY v
+        UNION ALL
+        SELECT 'webhook_endpoints', 'health', v, count(e.id)
+        FROM unnest(ARRAY['healthy','paused','testing']) v
+        LEFT JOIN endpoints e ON e.health = v
+        GROUP BY v
+        UNION ALL
+        SELECT 'webhook_in_flight', NULL, NULL, coalesce(sum(in_flight), 0)
+        FROM endpoints
+        UNION ALL
+        SELECT 'webhook_oldest_due_job_seconds', NULL, NULL,
+               coalesce(extract(epoch FROM now() - min(j.run_at)), 0)
+        FROM jobs j JOIN endpoints e ON e.id = j.endpoint_id
+        WHERE j.state = 'queued' AND j.run_at <= now() AND e.health = 'healthy'
+        """
+    )
+    return await cur.fetchall()

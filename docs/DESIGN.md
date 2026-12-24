@@ -98,6 +98,7 @@ suffix), so a restarted worker is never mistaken for its old self.
 | `POST /endpoints` | Register a URL and secret |
 | `POST /jobs` | `{endpoint_id, payload, on_unknown}` plus an `Idempotency-Key` header |
 | `GET /jobs/{id}` | The job and its attempt history |
+| `GET /metrics` | Numbers for Prometheus, read from Postgres |
 
 `on_unknown` is required, so the client makes the choice on purpose.
 

@@ -43,11 +43,13 @@ scheduler/
   worker.py      claim -> deliver -> record loop
   delivery.py    sends the HTTP request and classifies the result
   queries.py     all SQL lives here
+  metrics.py     writes the Prometheus text format
   config.py      timeouts, limits, intervals
   migrate.py     applies migrations/*.sql in order
 migrations/      001_....sql, 002_....sql
 tools/           receiver.py (test receiver), chaos.py (kills and freezes workers),
                  fairness.py (measures a slow customer's effect on a fast one),
+                 benchmark.py (throughput, queue delay, recovery time),
                  harness.py (starts the whole system for the tests and chaos.py)
 tests/
 docs/
@@ -66,7 +68,9 @@ uvicorn scheduler.api:app --reload
 python -m scheduler.worker
 python -m tools.receiver
 pytest
-python -m tools.chaos            # about 45 s, uses its own database
+python -m tools.chaos            # about a minute, uses its own database
+python -m tools.benchmark        # several minutes, needs a quiet machine
+python -m tools.fairness
 ```
 
 ## Rules that must not be broken
