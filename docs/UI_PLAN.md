@@ -117,6 +117,9 @@ to run against any other database name.
 +----------------------------------------------------------------+
 ```
 
+In a window at least 1240 px wide, Events sits in a column on the right. Below everything
+else, it was off the screen on a laptop, so you could click Kill and miss the recovery.
+
 **Style:** calm and readable, not a neon "hacker" dashboard. System font, monospace for
 IDs and times, and color only for status. Status always has a word as well as a color.
 Buttons work from the keyboard.
@@ -347,8 +350,8 @@ A burst of 200 to a slow endpoint does not hold up the others.
 **Done when:** freezing a worker mid-delivery shows its late result being rejected.
 
 ### Step 6: Polish
-- [ ] Works at laptop width, by keyboard, and in light and dark mode
-- [ ] README section with the GIF and the start command
+- [x] Works at laptop width, by keyboard, and in light and dark mode
+- [x] README section with the GIF and the start command
 
 **Done when:** someone else can clone the repo and run the demo from the README alone.
 

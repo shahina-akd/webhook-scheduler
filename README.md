@@ -34,9 +34,40 @@ reaper, which recovers jobs from workers that disappeared.
 | One slow customer has thousands of jobs | A cap per endpoint, and endpoints take turns |
 | A receiver is down for days | A circuit breaker pauses it, keeps its jobs, and tests it now and then |
 
-## Try it
+## Watch it recover
 
-You need Python 3.12 or newer and Docker, with ports 5432, 8000, and 9000 free.
+![The control room. A worker is killed in the middle of a delivery. Its lease runs out, and
+another worker delivers the job.](docs/control-room.gif)
+
+Killing a worker mid-delivery. Its job is recovered by another worker after the lease
+expires. The leases are shortened to 8 seconds for the demo.
+
+The control room is a local page where you break the system and watch it recover. You need
+Python 3.12 or newer and Docker, with ports 5432 and 8100 free.
+
+```
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+docker compose up -d --wait postgres
+python -m tools.control_room
+```
+
+Open `http://127.0.0.1:8100`. The command starts everything itself, in its own database, and
+`Ctrl+C` stops it all. Some things to try:
+
+- **Kill** a worker that has a job. Another worker takes the job over when its lease ends.
+- **Freeze** one instead. It wakes up after losing its job, and its late result is rejected.
+- Set an endpoint to **500s**. It is paused after 5 failures. Set it back to **OK**, and
+  its waiting jobs go out.
+- Set an endpoint to **Slow** and send it 200 jobs. The others keep moving.
+
+Nothing on the page is simulated. The workers are real processes, and "Lost" compares the
+accepted jobs with Postgres and with the receiver's own log.
+
+## Try the API
+
+This runs the parts by hand, with the normal settings. Ports 5432, 8000, and 9000 must be
+free.
 
 ```
 python3.12 -m venv .venv && source .venv/bin/activate

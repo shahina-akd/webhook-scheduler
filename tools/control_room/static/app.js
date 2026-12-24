@@ -348,9 +348,9 @@ function renderWorker(worker) {
   const note = card.querySelector(".note");
   const after = (seconds) => serverTime + seconds * 1000;
   if (worker.state === "crashed") {
-    note.replaceChildren(timer("until", after(worker.restarts_in), "Restarting in ", "Restarting"));
+    note.replaceChildren(timer("until", after(worker.restarts_in), "Restarts in ", "Restarting"));
   } else if (worker.state === "frozen") {
-    note.replaceChildren(timer("until", after(worker.wakes_in), "Wakes up in ", "Waking up"));
+    note.replaceChildren(timer("until", after(worker.wakes_in), "Wakes in ", "Waking up"));
   } else {
     note.replaceChildren();
   }
@@ -363,7 +363,7 @@ function jobRow(job) {
   if (job.attempt > 1) row.append(element("span", `attempt ${job.attempt}`, "quiet"));
   row.append(
     job.abandoned
-      ? timer("until", Date.parse(job.lease_expires_at), "lease ends in ", "lease ended")
+      ? timer("until", Date.parse(job.lease_expires_at), "lease ends ", "lease ended")
       : timer("since", Date.parse(job.started_at)),
   );
   if (job.from_previous_process) row.append(element("small", "from previous process", "quiet"));
@@ -390,7 +390,7 @@ function renderEndpoint(endpoint, askedAt) {
   );
   card.querySelector(".note").replaceChildren(
     ...(endpoint.health === "paused"
-      ? [timer("until", Date.parse(endpoint.next_test_at), "Next test in ", "Test due")]
+      ? [timer("until", Date.parse(endpoint.next_test_at), "Test in ", "Test due")]
       : []),
   );
 }
