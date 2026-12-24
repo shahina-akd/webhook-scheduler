@@ -40,6 +40,7 @@ async function poll() {
     console.error(error);
     setConnected(false);
   }
+  if (openJob) loadJob();
   setTimeout(poll, POLL_MS);
 }
 
@@ -129,36 +130,121 @@ function behaviorMenu(endpoint) {
   return label;
 }
 
-function killButton(n) {
-  const button = element("button", "Kill");
+function workerButton(n, word) {
+  const button = element("button", word);
   button.type = "button";
-  button.setAttribute("aria-label", `Kill worker ${n}`);
+  button.setAttribute("aria-label", `${word} worker ${n}`);
   button.addEventListener("click", () => {
     if (button.getAttribute("aria-disabled") === "true") return;
     // Shows at once that the click worked. The next poll sets it from the real state.
     button.setAttribute("aria-disabled", "true");
-    act(`workers/${n}/kill`);
+    act(`workers/${n}/${word.toLowerCase()}`);
   });
   return button;
+}
+
+// --- Job details ---
+
+const jobPanel = byId("job");
+let openJob = null; // the ID of the job in the panel
+
+function jobButton(jobId) {
+  const button = element("button", jobId.slice(0, 4), "job-id");
+  button.type = "button";
+  button.setAttribute("aria-label", `Details of job ${jobId.slice(0, 4)}`);
+  button.addEventListener("click", () => {
+    openJob = jobId;
+    byId("job-title").textContent = `Job ${jobId.slice(0, 4)}`;
+    byId("job-message").textContent = "Loading";
+    byId("job-details").hidden = true;
+    jobPanel.showModal();
+    loadJob();
+  });
+  return button;
+}
+
+byId("job-close").addEventListener("click", () => jobPanel.close());
+jobPanel.addEventListener("close", () => { openJob = null; });
+
+async function loadJob() {
+  const jobId = openJob;
+  let job = null;
+  let message = "";
+  try {
+    const response = await fetch(`/jobs/${jobId}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (response.status === 404) message = "This job no longer exists.";
+    else if (!response.ok) throw new Error(`/jobs returned ${response.status}`);
+    else job = await response.json();
+  } catch (error) {
+    console.error(error);
+    message = "Could not load this job. Trying again.";
+  }
+  if (openJob !== jobId) return; // closed, or another job was opened meanwhile
+  if (byId("job-message").textContent !== message) byId("job-message").textContent = message;
+  if (job) renderJob(job);
+}
+
+const POLICIES = {
+  retry: "send again if the outcome is unknown",
+  stop: "never send again if the outcome is unknown",
+};
+
+function renderJob(job) {
+  byId("job-details").hidden = false;
+  byId("job-summary").replaceChildren(
+    element("code", job.id),
+    document.createElement("br"),
+    `To ${job.endpoint}. State: ${job.state}.`,
+    document.createElement("br"),
+    `Policy: ${job.on_unknown} (${POLICIES[job.on_unknown]}).`,
+  );
+  byId("job-attempts").replaceChildren(...job.attempts.map(attemptRow));
+  byId("job-no-attempts").hidden = job.attempts.length > 0;
+}
+
+function attemptRow(attempt) {
+  const row = element("tr", "");
+  const what = element("td", "");
+  const started = Date.parse(attempt.started_at);
+  if (!attempt.outcome) {
+    what.append(timer("since", started, "started ", "", " ago"));
+  } else if (attempt.outcome === "succeeded") {
+    const seconds = (Date.parse(attempt.finished_at) - started) / 1000;
+    what.append(`${attempt.status_code} in ${seconds.toFixed(1)} s`);
+  } else {
+    what.append(attempt.error);
+  }
+  if (attempt.late_status_code) {
+    what.append(`. Its late ${attempt.late_status_code} was rejected`);
+  }
+  if (attempt.is_test) what.append(" (test of a paused endpoint)");
+  row.append(
+    element("td", attempt.attempt),
+    element("td", `worker ${attempt.worker}`),
+    element("td", attempt.outcome ?? "running"),
+    what,
+  );
+  return row;
 }
 
 // --- Countdowns ---
 
 // A timer is an element with the server time it counts to or from. The text is updated
 // between polls, so it moves smoothly.
-function timer(kind, time, before = "", after = "") {
+// "until" timers show `done` once the time has passed.
+function timer(kind, time, before = "", done = "", after = "") {
   const node = element("span", "", "timer");
-  Object.assign(node.dataset, { kind, time, before, after });
+  Object.assign(node.dataset, { kind, time, before, done, after });
   updateTimer(node);
   return node;
 }
 
 function updateTimer(node) {
-  const { kind, time, before, after } = node.dataset;
+  const { kind, time, before, done, after } = node.dataset;
   const ms = kind === "until" ? time - serverNow() : serverNow() - time;
   node.textContent = kind === "until" && ms <= 0
-    ? after
-    : `${before}${(Math.max(0, ms) / 1000).toFixed(1)} s`;
+    ? done
+    : `${before}${(Math.max(0, ms) / 1000).toFixed(1)} s${after}`;
 }
 
 setInterval(() => {
@@ -186,7 +272,7 @@ function render(stats, askedAt) {
   stats.workers.forEach(renderWorker);
   stats.endpoints.forEach((endpoint) => renderEndpoint(endpoint, askedAt));
   if (follow(rate, stats.jobs_per_second, askedAt)) showRate(stats.jobs_per_second);
-  byId("events").replaceChildren(...stats.events.map(eventRow));
+  updateRows(byId("events"), stats.events, (e) => `${e.at} ${e.text}`, eventRow);
   byId("no-events").hidden = stats.events.length > 0;
 }
 
@@ -210,35 +296,73 @@ function findCard(list, key, title) {
   return byId(id);
 }
 
-const WORKER_STATES = { running: ["good", "Running"], crashed: ["bad", "Crashed"] };
+// Rows with buttons must stay the same elements too, or a click or the keyboard focus would
+// be lost when the page updates. Rows with the same key are kept and never moved.
+function updateRows(list, items, keyOf, create) {
+  const old = new Map([...list.children].map((row) => [row.dataset.key, row]));
+  const rows = items.map((item) => {
+    const key = keyOf(item);
+    const row = old.get(key) ?? create(item);
+    old.delete(key);
+    row.dataset.key = key;
+    return row;
+  });
+  old.forEach((row) => row.remove());
+  rows.forEach((row, i) => {
+    if (list.children[i] !== row) list.insertBefore(row, list.children[i] ?? null);
+  });
+}
+
+const WORKER_STATES = {
+  running: ["good", "Running"],
+  frozen: ["warning", "Frozen"],
+  crashed: ["bad", "Crashed"],
+};
+const NO_JOBS = { running: "Idle", frozen: "No jobs", crashed: "No jobs left behind" };
 
 function renderWorker(worker) {
   const card = findCard("workers", worker.n, `Worker ${worker.n}`);
   setStatus(card.querySelector(".status"), ...WORKER_STATES[worker.state]);
 
-  const crashed = worker.state === "crashed";
-  if (!card.querySelector("button")) card.querySelector("footer").append(killButton(worker.n));
+  if (!card.querySelector("footer button")) {
+    const buttons = element("span", "");
+    buttons.append(workerButton(worker.n, "Freeze"), workerButton(worker.n, "Kill"));
+    card.querySelector("footer").append(buttons);
+  }
   // Not `disabled`, which would drop the keyboard focus.
-  card.querySelector("button").setAttribute("aria-disabled", crashed);
+  const [freeze, kill] = card.querySelectorAll("footer button");
+  freeze.setAttribute("aria-disabled", worker.state !== "running");
+  kill.setAttribute("aria-disabled", worker.state === "crashed");
 
-  const rows = worker.jobs.map((job) => jobRow(job, crashed || job.from_previous_process));
-  if (!rows.length) rows.push(element("li", crashed ? "No jobs left behind" : "Idle", "quiet"));
-  card.querySelector("ul").replaceChildren(...rows);
-
-  card.querySelector(".note").replaceChildren(
-    ...(crashed
-      ? [timer("until", serverTime + worker.restarts_in * 1000, "Restarting in ", "Restarting")]
-      : []),
+  const jobs = worker.jobs.map((job) => ({
+    ...job,
+    abandoned: worker.state !== "running" || job.from_previous_process,
+  }));
+  updateRows(
+    card.querySelector("ul"),
+    jobs.length ? jobs : [NO_JOBS[worker.state]],
+    (item) => (item.id ? [item.id, item.attempt, item.abandoned, item.from_previous_process].join() : item),
+    (item) => (item.id ? jobRow(item) : element("li", item, "quiet")),
   );
+
+  const note = card.querySelector(".note");
+  const after = (seconds) => serverTime + seconds * 1000;
+  if (worker.state === "crashed") {
+    note.replaceChildren(timer("until", after(worker.restarts_in), "Restarting in ", "Restarting"));
+  } else if (worker.state === "frozen") {
+    note.replaceChildren(timer("until", after(worker.wakes_in), "Wakes up in ", "Waking up"));
+  } else {
+    note.replaceChildren();
+  }
 }
 
-// An abandoned job's process is gone. The job waits for its lease to end.
-function jobRow(job, abandoned) {
+// An abandoned job's process is gone or frozen. The job waits for its lease to end.
+function jobRow(job) {
   const row = element("li", "");
-  row.append(element("code", job.id.slice(0, 4)), element("span", job.endpoint));
+  row.append(jobButton(job.id), element("span", job.endpoint));
   if (job.attempt > 1) row.append(element("span", `attempt ${job.attempt}`, "quiet"));
   row.append(
-    abandoned
+    job.abandoned
       ? timer("until", Date.parse(job.lease_expires_at), "lease ends in ", "lease ended")
       : timer("since", Date.parse(job.started_at)),
   );
@@ -273,6 +397,8 @@ function renderEndpoint(endpoint, askedAt) {
 
 const EVENT_TONES = {
   killed: "bad",
+  frozen: "warning",
+  result_rejected: "good",
   crashed: "bad",
   paused: "bad",
   failed: "warning",
@@ -286,6 +412,12 @@ function eventRow(event) {
   const row = element("li", "");
   const text = element("span", "");
   setStatus(text, EVENT_TONES[event.kind] ?? "neutral", event.text);
+  if (event.job_id) {
+    // Turn the short ID inside the text into a button.
+    const id = event.job_id.slice(0, 4);
+    const [before, ...rest] = event.text.split(id);
+    text.lastChild.replaceWith(before, jobButton(event.job_id), rest.join(id));
+  }
   row.append(element("time", new Date(event.at).toLocaleTimeString("en-GB")), text);
   return row;
 }

@@ -6,7 +6,7 @@ import psycopg
 from tools.control_room.events import Events
 from tools.control_room.load import Load
 from tools.control_room.stats import Stats
-from tools.control_room.supervisor import Supervisor
+from tools.control_room.supervisor import Supervisor, parse_worker_id
 
 DATABASE = "scheduler_demo"
 
@@ -32,7 +32,11 @@ class Room:
         self.normal_load = jobs_per_second
 
         self.events = Events(system.env["DATABASE_URL"])
-        self.supervisor = Supervisor(system, self.events, workers, restart_delay)
+        self.supervisor = Supervisor(
+            system, self.events, workers, restart_delay,
+            # Long enough for another worker to take over the frozen worker's jobs.
+            freeze_seconds=lease_seconds + 3,
+        )
         self.load = Load(system, list(names), jobs_per_second)
         self.stats = Stats(self, lease_seconds)
 
@@ -46,6 +50,17 @@ class Room:
     def stop(self):
         self.supervisor.stop()
         self.load.stop()
+
+    def job(self, job_id):
+        """One job with its attempts, from the scheduler's own API. None if it is gone."""
+        response = self.system.api.get(f"/jobs/{job_id}")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        job = response.json()
+        for attempt in job["attempts"]:
+            attempt["worker"], _ = parse_worker_id(attempt["worker_id"])
+        return job | {"endpoint": self.name(job["endpoint_id"])}
 
     def set_behavior(self, endpoint_id, behavior):
         self.tell_receiver(endpoint_id, behavior)

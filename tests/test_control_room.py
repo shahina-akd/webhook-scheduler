@@ -2,6 +2,8 @@
 
 import asyncio
 import signal
+import tempfile
+import uuid
 from contextlib import contextmanager
 
 import httpx
@@ -17,12 +19,15 @@ from tools.harness import wait_for
 def control_room(system, workers=1, restart_delay=1):
     """The load starts paused, so tests decide which jobs exist."""
     names = {system.webhook_url: "orders", f"{system.webhook_url}?customer=billing": "billing"}
-    room = Room(system, names, workers, restart_delay, jobs_per_second=0, lease_seconds=3)
-    room.start()
-    try:
-        yield room
-    finally:
-        room.stop()
+    with tempfile.NamedTemporaryFile("w") as output:
+        system.output = output  # the supervisor reads what the workers print
+        room = Room(system, names, workers, restart_delay, jobs_per_second=0, lease_seconds=3)
+        room.start()
+        try:
+            yield room
+        finally:
+            room.stop()
+            system.output = None
 
 
 def submit(room, payload, on_unknown="retry"):
@@ -247,3 +252,61 @@ def test_reset_starts_over_while_jobs_flow(system, monkeypatch):
         assert new_id not in old_ids
         totals = room.stats.read()["totals"]
         assert (totals["accepted"], totals["delivered"], totals["lost"]) == (1, 1, 0)
+
+
+def busy_worker(room):
+    [n] = wait_for(lambda: [w["n"] for w in room.stats.read()["workers"] if w["jobs"]])
+    return n
+
+
+def test_a_frozen_worker_reports_too_late(system):
+    with control_room(system, workers=2) as room:
+        job_id = submit(room, {"receiver": "stall=0.8&times=1"})
+        wait_for(lambda: system.received(job_id))
+        n = busy_worker(room)
+        assert control(room, f"workers/{n}/freeze").status_code == 204
+        assert control(room, f"workers/{n}/freeze").status_code == 409  # already frozen
+        card = room.stats.read()["workers"][n - 1]
+        assert card["state"] == "frozen"
+        assert 0 < card["wakes_in"] <= 6  # the lease plus 3 seconds
+        assert [j["id"] for j in card["jobs"]] == [job_id]
+
+        # The other worker takes over while this one is still frozen.
+        wait_for(lambda: room.stats.read()["totals"]["delivered"] == 1)
+        assert room.stats.read()["workers"][n - 1]["state"] == "frozen"
+        before = system.job(job_id)
+
+        rejected = lambda: [
+            e for e in room.stats.read()["events"] if e["kind"] == "result_rejected"
+        ]
+        [event] = wait_for(rejected)
+        assert event["job_id"] == job_id
+        assert event["text"] == f"worker {n} reported job {job_id[:4]} too late: result rejected"
+        assert room.stats.read()["workers"][n - 1]["state"] == "running"
+        assert system.job(job_id) == before  # the late result changed nothing
+
+        kinds = [e["kind"] for e in room.stats.read()["events"]]
+        assert kinds == ["result_rejected", "woke_up", "recovered", "outcome_unknown", "frozen"]
+
+
+def test_a_frozen_worker_can_be_killed(system):
+    with control_room(system) as room:
+        assert control(room, "workers/1/freeze").status_code == 204
+        assert control(room, "workers/1/kill").status_code == 204
+        wait_for(lambda: room.stats.read()["workers"][0]["state"] == "crashed")
+        assert room.stats.read()["workers"][0]["wakes_in"] is None
+        assert control(room, "workers/1/freeze").status_code == 409
+        wait_for(lambda: room.stats.read()["workers"][0]["state"] == "running")
+
+
+def test_job_details(system):
+    with control_room(system) as room:
+        job_id = submit(room, {"receiver": "status=500&times=1"})
+        system.wait_until_final(job_id)
+        app = create_app(room)
+        job = request(app, "GET", f"/jobs/{job_id}").json()
+        assert (job["endpoint"], job["on_unknown"], job["state"]) == ("orders", "retry", "succeeded")
+        assert [(a["attempt"], a["worker"], a["outcome"], a["status_code"]) for a in job["attempts"]] == [
+            (1, 1, "failed", 500), (2, 1, "succeeded", 200),
+        ]
+        assert request(app, "GET", f"/jobs/{uuid.uuid4()}").status_code == 404

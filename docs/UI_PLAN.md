@@ -194,9 +194,9 @@ attempt 2   worker 3   succeeded   200 in 1.4 s
 | Route | Does |
 |---|---|
 | `GET /stats` | Everything the page needs, in one response |
-| `GET /jobs/{id}` | One job with its attempts |
+| `GET /jobs/{id}` | One job with its attempts, read through the scheduler API |
 | `POST /control/workers/{n}/kill` | `SIGKILL`, then restart after 5 s. `409` if it is already dead |
-| `POST /control/workers/{n}/freeze` | `SIGSTOP`, then `SIGCONT` after the lease plus 3 s |
+| `POST /control/workers/{n}/freeze` | `SIGSTOP`, then `SIGCONT` after the lease plus 3 s. `409` if it is dead or already frozen |
 | `POST /control/endpoints/{id}/behavior` | Changes the receiver's behavior |
 | `POST /control/load` | Sets jobs per second, from 0 to 10 |
 | `POST /control/burst` | Submits up to 200 jobs to one endpoint |
@@ -212,7 +212,7 @@ Example `/stats` response, shortened:
   "totals": {"accepted": 1204, "delivered": 1180, "waiting": 18,
              "needs_review": 2, "dead": 0, "lost": 0, "duplicates": 3},
   "workers": [
-    {"n": 2, "state": "crashed", "restarts_in": 3.1,
+    {"n": 2, "state": "crashed", "restarts_in": 3.1, "wakes_in": null,
      "jobs": [{"id": "b77c...", "endpoint": "billing", "attempt": 1,
                "started_at": "...", "lease_expires_at": "...",
                "from_previous_process": false}]}
@@ -294,8 +294,8 @@ another reason to keep them out of the product.
   Otherwise the worker blocks when the pipe fills, which looks like a scheduler bug.
 - **Rejected late results may have no status code.** After a freeze, the request limit has
   usually passed too, so the worker sees a timeout and not the 200. Do not detect
-  rejections through `late_status_code`. Have the worker log one structured line,
-  `result_rejected`, and let the supervisor read it.
+  rejections through `late_status_code`. The worker logs one structured line,
+  `result_rejected`, and the supervisor reads it. `tools/chaos.py` counts the same line.
 - **Orphaned workers.** On exit, the harness sends `SIGKILL` to every child, which also
   works on a frozen one. The control room turns `SIGTERM` and `SIGHUP` into a normal exit,
   so this cleanup runs then too. Only a `SIGKILL` of the control room itself leaves orphans.
@@ -341,8 +341,8 @@ an automated test proves it through the control room API.
 A burst of 200 to a slow endpoint does not hold up the others.
 
 ### Step 5: Freeze and job details
-- [ ] Freeze button and the "late result rejected" event
-- [ ] Job details panel
+- [x] Freeze button and the "late result rejected" event
+- [x] Job details panel
 
 **Done when:** freezing a worker mid-delivery shows its late result being rejected.
 

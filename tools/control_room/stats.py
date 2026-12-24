@@ -6,6 +6,8 @@ from collections import Counter
 import psycopg
 from psycopg.rows import dict_row
 
+from tools.control_room.supervisor import parse_worker_id
+
 RUNNING_JOBS = """
     SELECT j.id::text, j.worker_id, j.endpoint_id, j.attempt, j.lease_expires_at, a.started_at
     FROM jobs j
@@ -96,7 +98,7 @@ class Stats:
                     "from_previous_process": generation < worker["generation"],
                 }
             )
-        return {key: worker[key] for key in ("n", "state", "restarts_in")} | {"jobs": jobs}
+        return {key: worker[key] for key in ("n", "state", "restarts_in", "wakes_in")} | {"jobs": jobs}
 
     def note_health_changes(self, endpoints):
         """`testing` counts as paused, or every test send would add two events."""
@@ -128,12 +130,6 @@ def count_totals(accepted, states, received):
         "lost": len(missing) + len(never_received),
         "duplicates": sum(count - 1 for count in deliveries.values()),
     }
-
-
-def parse_worker_id(worker_id):
-    """'w2-3-a1b2c3d4' is worker 2, third process. The rest is the scheduler's own suffix."""
-    n, generation, _ = worker_id.removeprefix("w").split("-")
-    return int(n), int(generation)
 
 
 def describe_attempt(attempt):

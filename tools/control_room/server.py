@@ -11,6 +11,7 @@ them out:
 
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
@@ -50,12 +51,28 @@ def create_app(room):
     def read_stats():  # not async, so FastAPI runs its blocking queries in a thread
         return room.stats.read()
 
-    @controls.post("/workers/{n}/kill", status_code=204)
-    def kill_worker(n: int):
+    @app.get("/jobs/{job_id}")
+    def read_job(job_id: UUID):
+        job = room.job(job_id)
+        if job is None:
+            raise HTTPException(404, "job not found")
+        return job
+
+    def check_worker(n):
         if not 1 <= n <= len(room.supervisor.workers):
             raise HTTPException(404, "no such worker")
+
+    @controls.post("/workers/{n}/kill", status_code=204)
+    def kill_worker(n: int):
+        check_worker(n)
         if not room.supervisor.kill(n):
             raise HTTPException(409, "this worker is already dead")
+
+    @controls.post("/workers/{n}/freeze", status_code=204)
+    def freeze_worker(n: int):
+        check_worker(n)
+        if not room.supervisor.freeze(n):
+            raise HTTPException(409, "this worker is dead or already frozen")
 
     def check_endpoint(endpoint_id):
         if endpoint_id not in room.urls:

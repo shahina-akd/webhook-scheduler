@@ -239,7 +239,7 @@ def main():
 
     # Counted from the log, because late_status_code stays empty when the worker woke up
     # after its own request limit and so never read an answer.
-    late_results = (logs / "processes.log").read_text().count("came back too late")
+    late_results = (logs / "processes.log").read_text().count("result_rejected")
 
     deliveries = Counter(r["event_id"] for r in received if r["status"] in range(200, 300))
     print(f"jobs:       {len(accepted)} accepted, {dict(Counter(j['state'] for j in jobs.values()))}")

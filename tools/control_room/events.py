@@ -12,14 +12,14 @@ class Events:
         self.events = deque(maxlen=30)
         self.lock = threading.Lock()
 
-    def add(self, kind, text):
+    def add(self, kind, text, job_id=None):
         try:
             with psycopg.connect(self.database_url) as conn:
                 [at] = conn.execute("SELECT now()").fetchone()
         except psycopg.OperationalError:
             return  # no Postgres, no time to show. What we were doing matters more.
         with self.lock:
-            self.events.append({"at": at, "kind": kind, "text": text, "job_id": None})
+            self.events.append({"at": at, "kind": kind, "text": text, "job_id": job_id})
 
     def list(self):
         with self.lock:

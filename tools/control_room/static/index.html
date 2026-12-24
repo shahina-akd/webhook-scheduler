@@ -67,6 +67,22 @@
     </section>
   </main>
 
+  <dialog id="job" aria-labelledby="job-title">
+    <header>
+      <h2 id="job-title"></h2>
+      <button id="job-close" type="button">Close</button>
+    </header>
+    <p id="job-message" role="status"></p>
+    <div id="job-details">
+      <p id="job-summary"></p>
+      <table>
+        <thead><tr><th>Attempt</th><th>Worker</th><th>Outcome</th><th>What happened</th></tr></thead>
+        <tbody id="job-attempts"></tbody>
+      </table>
+      <p id="job-no-attempts" class="note">Not sent yet.</p>
+    </div>
+  </dialog>
+
   <template id="card">
     <article class="card">
       <header><h3></h3><span class="status"></span></header>

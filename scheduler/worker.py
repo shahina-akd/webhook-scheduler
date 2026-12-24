@@ -67,8 +67,11 @@ async def run_slot(client, stop):
                 conn, job, result, new_state, failure_increment, delay
             )
             if not still_owner:
+                # Tools look for this line, because the database cannot always tell: a late
+                # result may have no status code.
                 log.warning(
-                    "job %s attempt %d came back too late, ignored", job["id"], job["attempt"]
+                    "result_rejected job=%s attempt=%d worker=%s",
+                    job["id"], job["attempt"], WORKER_ID,
                 )
                 continue
             log.info(
