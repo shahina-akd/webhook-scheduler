@@ -10,15 +10,20 @@ from uuid import UUID
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
-from pydantic import BaseModel, HttpUrl, JsonValue
+from pydantic import BaseModel, Field, HttpUrl, JsonValue
 
 from scheduler import queries
 
 app = FastAPI(title="Webhook Scheduler")
 
 
-class NewJob(BaseModel):
+class NewEndpoint(BaseModel):
     url: HttpUrl
+    secret: str = Field(min_length=1)  # signs every webhook we send to this URL
+
+
+class NewJob(BaseModel):
+    endpoint_id: int = Field(ge=1, lt=2**63)
     payload: JsonValue
     # Required, so the client decides on purpose: risk a duplicate, or risk a loss.
     on_unknown: Literal["retry", "stop"]
@@ -34,24 +39,38 @@ Conn = Annotated[psycopg.AsyncConnection, Depends(get_conn)]
 IdempotencyKey = Annotated[str, Header(min_length=1, max_length=255)]
 
 
-def hash_request(url, payload, on_unknown):
+def hash_request(endpoint_id, payload, on_unknown):
     """Sorted keys, so the same JSON object in a different order is the same request."""
-    request = {"url": url, "payload": payload, "on_unknown": on_unknown}
+    request = {"endpoint_id": endpoint_id, "payload": payload, "on_unknown": on_unknown}
     text = json.dumps(request, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+@app.post("/endpoints", status_code=201)
+async def register_endpoint(new_endpoint: NewEndpoint, conn: Conn):
+    try:
+        return await queries.create_endpoint(conn, str(new_endpoint.url), new_endpoint.secret)
+    except psycopg.DataError as exc:
+        raise HTTPException(422, "secret contains a character that cannot be stored") from exc
 
 
 @app.post("/jobs", status_code=202)
 async def submit_job(
     new_job: NewJob, idempotency_key: IdempotencyKey, response: Response, conn: Conn
 ):
-    url = str(new_job.url)
-    request_hash = hash_request(url, new_job.payload, new_job.on_unknown)
+    request_hash = hash_request(new_job.endpoint_id, new_job.payload, new_job.on_unknown)
     try:
         # The job is committed before we answer, so a 202 means it is safely stored.
         job, created = await queries.create_job(
-            conn, url, new_job.payload, new_job.on_unknown, idempotency_key, request_hash
+            conn,
+            new_job.endpoint_id,
+            new_job.payload,
+            new_job.on_unknown,
+            idempotency_key,
+            request_hash,
         )
+    except psycopg.errors.ForeignKeyViolation as exc:
+        raise HTTPException(422, "endpoint_id does not exist") from exc
     except psycopg.DataError as exc:
         # Python accepts some JSON that jsonb cannot store, such as NaN or "\u0000".
         raise HTTPException(422, "payload contains a value that cannot be stored") from exc

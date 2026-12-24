@@ -14,8 +14,10 @@ import tempfile
 import threading
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import psycopg
 from psycopg.rows import dict_row
 
 from tools.harness import running_system, wait_for
@@ -28,6 +30,7 @@ SETTINGS = {
     "REAPER_INTERVAL_SECONDS": "0.5",
     "POLL_INTERVAL_SECONDS": "0.1",
     "BACKOFF_BASE_SECONDS": "0.1",
+    "IDLE_TRANSACTION_TIMEOUT_SECONDS": "2",
 }
 FREEZE_SECONDS = 5  # longer than the lease plus the reaper interval
 
@@ -48,7 +51,8 @@ FINAL_STATES = {"succeeded", "dead", "unknown"}
 def submit_jobs(system, rng, count, seconds, accepted):
     """Submit jobs at a steady pace, so there is always work while the chaos runs."""
     for n in range(count):
-        url = f"{system.webhook_url}?{rng.choice(RECEIVER_BEHAVIOR)}"
+        # Three customers per behavior, so 18 endpoints.
+        url = f"{system.webhook_url}?{rng.choice(RECEIVER_BEHAVIOR)}&customer={rng.randrange(3)}"
         accepted.append(system.submit(url, {"n": n}, rng.choice(["retry", "stop"]))["id"])
         time.sleep(seconds / count)
 
@@ -56,11 +60,19 @@ def submit_jobs(system, rng, count, seconds, accepted):
 def cause_chaos(system, rng, workers, keep_going):
     """Kill or freeze random workers until told to stop. Returns what it did."""
     done = Counter()
+    ever_frozen = set()
     frozen = []  # (when to wake it, worker), oldest first
     while keep_going():
         time.sleep(rng.uniform(0.3, 1))
         while frozen and frozen[0][0] <= time.monotonic():
             frozen.pop(0)[1].send_signal(signal.SIGCONT)
+
+        # A worker frozen inside a transaction loses its connection and exits when it
+        # wakes. Restart it, as a supervisor would. No other exit is acceptable.
+        for i, worker in enumerate(workers):
+            if worker.poll() is not None and worker in ever_frozen:
+                workers[i] = system.start_worker()
+                done["restarts"] += 1
 
         asleep = [worker for _, worker in frozen]
         awake = [worker for worker in workers if worker not in asleep]
@@ -69,6 +81,7 @@ def cause_chaos(system, rng, workers, keep_going):
         if len(awake) > 1 and rng.random() < 0.5:
             victim.send_signal(signal.SIGSTOP)
             frozen.append((time.monotonic() + FREEZE_SECONDS, victim))
+            ever_frozen.add(victim)
             done["freezes"] += 1
         else:
             victim.kill()
@@ -77,7 +90,34 @@ def cause_chaos(system, rng, workers, keep_going):
 
     for _, worker in frozen:
         worker.send_signal(signal.SIGCONT)
-    return done
+    return done, ever_frozen
+
+
+def watch_counters(system, keep_going, problems):
+    """Invariant 7, checked all through the run. Returns how many times it looked."""
+    looks = 0
+    with psycopg.connect(system.env["DATABASE_URL"], autocommit=True) as conn:
+        while keep_going():
+            # One query, so both numbers come from the same moment.
+            rows = conn.execute(
+                """
+                SELECT * FROM (
+                  SELECT e.id, e.in_flight, e.max_in_flight,
+                         (SELECT count(*) FROM jobs j
+                          WHERE j.endpoint_id = e.id AND j.state = 'running') AS running
+                  FROM endpoints e
+                ) counts
+                WHERE in_flight <> running OR in_flight > max_in_flight
+                """
+            ).fetchall()
+            for endpoint, in_flight, cap, running in rows:
+                problems.append(
+                    f"7. endpoint {endpoint} has in_flight {in_flight} (cap {cap}) "
+                    f"but {running} running jobs"
+                )
+            looks += 1
+            time.sleep(0.05)
+    return looks
 
 
 def check_invariants(accepted, jobs, attempts, received):
@@ -144,6 +184,7 @@ def main():
     with (
         open(logs / "processes.log", "w") as output,
         running_system("scheduler_chaos", logs / "receiver.log", SETTINGS, output) as system,
+        ThreadPoolExecutor(1) as pool,
     ):
         workers = [system.start_worker() for _ in range(args.workers)]
         accepted = []
@@ -153,17 +194,26 @@ def main():
             args=(system, random.Random(args.seed), args.jobs, args.seconds, accepted),
         )
         submitter.start()
-        done = cause_chaos(system, random.Random(args.seed + 1), workers, submitter.is_alive)
+        problems = []
+        finished = threading.Event()
+        watcher = pool.submit(watch_counters, system, lambda: not finished.is_set(), problems)
+        done, ever_frozen = cause_chaos(
+            system, random.Random(args.seed + 1), workers, submitter.is_alive
+        )
         submitter.join()
 
-        problems = []
         try:
             wait_for(lambda: set(system.count_by_state()) <= FINAL_STATES, timeout=60)
         except AssertionError:
             problems.append("1. some jobs did not reach a final state within 60s")
+        finished.set()
+        looks = watcher.result()
+        [in_flight] = system.db.execute("SELECT sum(in_flight) FROM endpoints").fetchone()
+        if in_flight != 0:
+            problems.append(f"7. in_flight adds up to {in_flight} after every job finished")
         if len(accepted) != args.jobs:
             problems.append(f"only {len(accepted)} of {args.jobs} jobs were accepted")
-        if any(worker.poll() is not None for worker in workers):
+        if any(w.poll() is not None and w not in ever_frozen for w in workers):
             problems.append("a worker exited on its own")
 
         cur = system.db.cursor(row_factory=dict_row)
@@ -184,7 +234,8 @@ def main():
 
     deliveries = Counter(r["event_id"] for r in received if r["status"] in range(200, 300))
     print(f"jobs:       {len(accepted)} accepted, {dict(Counter(j['state'] for j in jobs.values()))}")
-    print(f"chaos:      {done['kills']} kills, {done['freezes']} freezes")
+    print(f"chaos:      {done['kills']} kills, {done['freezes']} freezes, {done['restarts']} restarts")
+    print(f"counters:   checked {looks} times")
     print(f"recovered:  {sum('disappeared' in (a['error'] or '') for a in attempts)} attempts")
     print(f"late:       {late_results} results ignored")
     print(f"duplicates: {sum(n - 1 for n in deliveries.values())} extra deliveries")

@@ -9,8 +9,12 @@ from tools.harness import wait_for
 
 
 def test_many_workers_deliver_each_job_once(system):
+    # 20 endpoints, so the cap of 5 each leaves room for all 40 slots to work.
+    urls = [f"{system.webhook_url}?customer={n}" for n in range(20)]
+    for url in urls:
+        system.endpoint_id(url)
     with ThreadPoolExecutor(20) as pool:
-        jobs = list(pool.map(lambda n: system.submit(system.webhook_url, n), range(1000)))
+        jobs = list(pool.map(lambda n: system.submit(urls[n % 20], n), range(1000)))
 
     # Start with the whole backlog waiting, so all 40 slots compete for the same rows.
     workers = [system.start_worker() for _ in range(4)]

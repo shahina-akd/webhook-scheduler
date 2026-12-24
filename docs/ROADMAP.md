@@ -1,6 +1,6 @@
 # Roadmap
 
-**Current stage: 5** (not started)
+**Current stage: 6** (not started)
 
 Each stage ends with a working system. Finish and verify one before starting the next.
 `DESIGN.md` describes the end state, so take only what the current stage lists.
@@ -132,15 +132,16 @@ fixes this. Do not patch it early.
 `jobs.endpoint_id`.
 
 **Build:**
-- [ ] `POST /endpoints`, and jobs that refer to an endpoint
-- [ ] The two-step claim: pick an endpoint, then its oldest due job
-- [ ] The `in_flight` cap and least-recently-served order
-- [ ] HMAC signature on each request
+- [x] `POST /endpoints`, and jobs that refer to an endpoint
+- [x] The two-step claim: pick an endpoint, then its oldest due job
+- [x] The `in_flight` cap and least-recently-served order
+- [x] HMAC signature on each request
 
 **Done when:**
-- [ ] With 5,000 jobs queued for a 10-second endpoint, a fast endpoint's new jobs still
+- [x] With 5,000 jobs queued for a 10-second endpoint, a fast endpoint's new jobs still
       start promptly. Record the before and after numbers.
-- [ ] `in_flight` never exceeds its cap and ends at 0, including after crashes
+      (Recorded in `BENCHMARKS.md`.)
+- [x] `in_flight` never exceeds its cap and ends at 0, including after crashes
 
 ---
 

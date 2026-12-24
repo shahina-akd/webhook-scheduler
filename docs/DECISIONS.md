@@ -82,3 +82,12 @@ all of it and became `unknown`, so a `stop` job ended without ever being sent.
 handshake separately, so together they still fit within 10 seconds.
 **Cost:** a receiver that needs longer than 4 seconds to accept a connection counts as
 down.
+
+## 15. Postgres ends idle transactions
+**Why:** leases only cover jobs that were claimed and committed. A worker that froze in
+the middle of claiming would keep the endpoint's row locked, and nothing would be sent to
+that customer until it woke up.
+**How:** `idle_in_transaction_session_timeout` of 10 seconds on every connection. Our
+transactions take milliseconds.
+**Cost:** a worker that wakes up after this has lost its connection. It exits and must be
+restarted, and its jobs recover through their leases.

@@ -46,6 +46,7 @@ scheduler/
   migrate.py     applies migrations/*.sql in order
 migrations/      001_....sql, 002_....sql
 tools/           receiver.py (test receiver), chaos.py (kills and freezes workers),
+                 fairness.py (measures a slow customer's effect on a fast one),
                  harness.py (starts the whole system for the tests and chaos.py)
 tests/
 docs/

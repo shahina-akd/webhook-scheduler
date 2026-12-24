@@ -1,10 +1,13 @@
+import hashlib
+import hmac
 import json
 import socket
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime
 
-from tools.harness import free_port, wait_for
+from tools.harness import SECRET, free_port, wait_for
 
 
 def test_job_is_delivered(system, worker):
@@ -22,6 +25,17 @@ def test_job_is_delivered(system, worker):
     # Do not take our database's word for it: check the receiver's own log.
     [entry] = system.received(job_id)
     assert json.loads(entry["body"]) == {"order": 42}
+
+
+def test_receiver_can_verify_the_signature(system, worker):
+    job = system.submit(system.webhook_url, {"name": "Zoë", "n": 1.50})
+    system.wait_until_final(job["id"])
+
+    # Computed the way a receiver would, from only the request and the shared secret.
+    [entry] = system.received(job["id"])
+    message = f"{entry['created']}.{entry['body']}".encode()
+    assert entry["signature"] == hmac.new(SECRET.encode(), message, hashlib.sha256).hexdigest()
+    assert datetime.fromisoformat(entry["created"]) == datetime.fromisoformat(job["created_at"])
 
 
 def test_closed_port_is_retried_then_dead(system, worker):

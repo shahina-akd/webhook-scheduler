@@ -122,7 +122,7 @@ RETURNING *;
 ```
 
 No row back means the key exists: fetch that job in a second statement and compare
-hashes.
+hashes. An `endpoint_id` that does not exist gets `422`.
 
 ## 5. Claiming a job
 
@@ -205,8 +205,8 @@ Connecting has its own shorter limit of 4 seconds. Without it, the 10-second lim
 always fire first, and an unreachable host would look `unknown` instead of `failed`.
 
 **Headers:** `X-Event-Id` (the job ID, the same on every attempt), `X-Event-Created`,
-`X-Attempt`, and `X-Signature` (HMAC-SHA256 over the timestamp and the exact body bytes
-sent).
+`X-Attempt`, and `X-Signature`. The signature is the hex HMAC-SHA256, keyed with the
+endpoint's secret, of the `X-Event-Created` value, a `.`, and the exact body bytes sent.
 
 The question is always: **do we know whether the receiver got it?**
 
@@ -316,6 +316,11 @@ reaper will treat the outcome as unknown, which is accurate.
 job and then the endpoint. This is safe only because claiming uses `SKIP LOCKED` and
 never waits for a job. Keep it that way.
 
+**Frozen transactions:** a worker that freezes inside a transaction keeps its locks, and
+`SKIP LOCKED` makes everyone else pass over that endpoint. Postgres ends any transaction
+idle for 10 seconds (`idle_in_transaction_session_timeout`), which releases them. If that
+worker wakes, it finds its connection gone and exits.
+
 ## 8. Recovering from crashes
 
 Every worker process runs this loop about every 5 seconds. It handles **one job per
@@ -381,6 +386,7 @@ healthy --5 "down" results in a row--> paused --test due--> testing
 | Request limit | 10 s | Bounds how long a slot is held |
 | Connect limit | 4 s | Tells "could not connect" apart from "no answer" |
 | Lease | 30 s | Comfortably longer than the request limit |
+| Idle transaction limit | 10 s | Frees locks held by a frozen worker |
 | Reaper interval | 5 s | Recovery within about 35 s |
 | Idle polling | 1 s, with jitter | Simple, with acceptable delay |
 | Slots per worker | 10 | |

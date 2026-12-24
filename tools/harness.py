@@ -17,6 +17,7 @@ from psycopg.conninfo import make_conninfo
 from scheduler import config
 
 ROOT = Path(__file__).parent.parent
+SECRET = "test secret"  # shared by every endpoint the harness registers
 
 
 def free_port():
@@ -44,6 +45,7 @@ class System:
         self.receiver_log = receiver_log
         self.output = output
         self.processes = []
+        self.endpoint_ids = {}  # by URL
 
     def start(self, *args, **settings):
         process = subprocess.Popen(
@@ -60,10 +62,28 @@ class System:
         """Settings override config.py for this worker only."""
         return self.start("scheduler.worker", **settings)
 
+    def endpoint_id(self, url):
+        """The endpoint for this URL, registered the first time it is needed."""
+        if url not in self.endpoint_ids:
+            response = self.api.post("/endpoints", json={"url": url, "secret": SECRET})
+            assert response.status_code == 201, response.text
+            self.endpoint_ids[url] = response.json()["id"]
+        return self.endpoint_ids[url]
+
+    def in_flight(self, url):
+        [count] = self.db.execute(
+            "SELECT in_flight FROM endpoints WHERE id = %s", [self.endpoint_id(url)]
+        ).fetchone()
+        return count
+
     def post_job(self, url, payload, on_unknown="stop", key=None):
         return self.api.post(
             "/jobs",
-            json={"url": url, "payload": payload, "on_unknown": on_unknown},
+            json={
+                "endpoint_id": self.endpoint_id(url),
+                "payload": payload,
+                "on_unknown": on_unknown,
+            },
             headers={"Idempotency-Key": key or str(uuid.uuid4())},
         )
 

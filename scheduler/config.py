@@ -20,6 +20,10 @@ LEASE_SECONDS = float(os.environ.get("LEASE_SECONDS", "30"))
 # How often each worker looks for jobs whose lease has expired.
 REAPER_INTERVAL_SECONDS = float(os.environ.get("REAPER_INTERVAL_SECONDS", "5"))
 
+# Postgres ends a transaction that sits idle this long. Ours take milliseconds, so this
+# only hits a worker that froze inside one, and frees the rows it had locked.
+IDLE_TRANSACTION_TIMEOUT_SECONDS = float(os.environ.get("IDLE_TRANSACTION_TIMEOUT_SECONDS", "10"))
+
 # The wait after a job's first failure. It doubles with each failure, up to the maximum.
 BACKOFF_BASE_SECONDS = float(os.environ.get("BACKOFF_BASE_SECONDS", "5"))
 BACKOFF_MAX_SECONDS = float(os.environ.get("BACKOFF_MAX_SECONDS", "3600"))

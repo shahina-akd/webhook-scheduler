@@ -33,7 +33,8 @@ def services(tmp_path_factory):
 @pytest.fixture
 def system(services):
     """The shared services with no jobs and no workers. Each test starts its own."""
-    services.db.execute("TRUNCATE jobs, attempts")
+    services.db.execute("TRUNCATE jobs, attempts, endpoints")
+    services.endpoint_ids.clear()
     services.receiver_log.write_text("")
     shared = list(services.processes)
     yield services

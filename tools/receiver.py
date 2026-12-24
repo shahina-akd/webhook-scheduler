@@ -51,6 +51,8 @@ class Handler(BaseHTTPRequestHandler):
                 "event_id": event_id,
                 "attempt": int(self.headers.get("X-Attempt", 0)),
                 "status": status,
+                "created": self.headers.get("X-Event-Created"),
+                "signature": self.headers.get("X-Signature"),
                 "body": body.decode(errors="replace"),
             }
         )

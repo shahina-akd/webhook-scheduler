@@ -13,12 +13,27 @@ from scheduler import config
 
 
 async def connect():
+    idle_ms = int(config.IDLE_TRANSACTION_TIMEOUT_SECONDS * 1000)
     return await psycopg.AsyncConnection.connect(
-        config.DATABASE_URL, autocommit=True, row_factory=dict_row
+        config.DATABASE_URL,
+        autocommit=True,
+        row_factory=dict_row,
+        options=f"-c idle_in_transaction_session_timeout={idle_ms}",
     )
 
 
-async def create_job(conn, url, payload, on_unknown, key, request_hash):
+async def create_endpoint(conn, url, secret):
+    cur = await conn.execute(
+        """
+        INSERT INTO endpoints (url, secret) VALUES (%(url)s, %(secret)s)
+        RETURNING id, url, max_in_flight
+        """,
+        {"url": url, "secret": secret},
+    )
+    return await cur.fetchone()
+
+
+async def create_job(conn, endpoint_id, payload, on_unknown, key, request_hash):
     """Insert a job, or find the one that already has this key.
 
     Returns (job, created). Inserting first lets the unique constraint decide between
@@ -26,13 +41,13 @@ async def create_job(conn, url, payload, on_unknown, key, request_hash):
     """
     cur = await conn.execute(
         """
-        INSERT INTO jobs (url, payload, on_unknown, idempotency_key, request_hash)
-        VALUES (%(url)s, %(payload)s, %(on_unknown)s, %(key)s, %(hash)s)
+        INSERT INTO jobs (endpoint_id, payload, on_unknown, idempotency_key, request_hash)
+        VALUES (%(endpoint_id)s, %(payload)s, %(on_unknown)s, %(key)s, %(hash)s)
         ON CONFLICT (idempotency_key) DO NOTHING
         RETURNING *
         """,
         {
-            "url": url,
+            "endpoint_id": endpoint_id,
             "payload": Jsonb(payload),
             "on_unknown": on_unknown,
             "key": key,
@@ -68,34 +83,27 @@ async def get_attempts(conn, job_id):
 
 
 async def claim_job(conn, worker_id):
-    """Claim the job that has been due the longest and record that an attempt started.
+    """Claim a job and record that an attempt started.
 
-    Returns the job, or None if nothing is due.
-
-    FOR UPDATE locks the row while we change it, so nobody else can claim it. SKIP
-    LOCKED makes other workers take the next job instead of waiting for this one.
+    Returns the job with its endpoint's url and secret, or None if there is nothing to do.
     """
-    async with conn.transaction():
-        cur = await conn.execute(
-            """
-            UPDATE jobs
-            SET state = 'running',
-                attempt = attempt + 1,
-                worker_id = %(worker_id)s,
-                lease_expires_at = now() + make_interval(secs => %(lease_seconds)s)
-            WHERE id = (
-              SELECT id FROM jobs
-              WHERE state = 'queued' AND run_at <= now()
-              ORDER BY run_at
-              LIMIT 1
-              FOR UPDATE SKIP LOCKED
+    while True:
+        async with conn.transaction():
+            endpoint = await pick_endpoint(conn)
+            if endpoint is None:
+                return None
+            job = await take_job(conn, endpoint["id"], worker_id)
+            if job is None:
+                continue  # another worker took its last due job just before we locked it
+
+            await conn.execute(
+                """
+                UPDATE endpoints
+                SET in_flight = in_flight + 1, last_claimed_at = now()
+                WHERE id = %(id)s
+                """,
+                {"id": endpoint["id"]},
             )
-            RETURNING *
-            """,
-            {"worker_id": worker_id, "lease_seconds": config.LEASE_SECONDS},
-        )
-        job = await cur.fetchone()
-        if job is not None:
             await conn.execute(
                 """
                 INSERT INTO attempts (job_id, attempt, worker_id)
@@ -103,7 +111,62 @@ async def claim_job(conn, worker_id):
                 """,
                 {"id": job["id"], "attempt": job["attempt"], "worker_id": worker_id},
             )
-    return job
+            return job | {"url": endpoint["url"], "secret": endpoint["secret"]}
+
+
+async def pick_endpoint(conn):
+    """Lock the endpoint that was served least recently, has work due, and is under its cap.
+
+    The lock makes checking the cap and raising in_flight one step. SKIP LOCKED moves on
+    to another endpoint instead of waiting. NO KEY leaves room for the lock that
+    inserting a job takes on its endpoint, so submitting never waits for claiming.
+    """
+    cur = await conn.execute(
+        """
+        SELECT e.id, e.url, e.secret
+        FROM endpoints e
+        WHERE e.in_flight < e.max_in_flight
+          AND EXISTS (SELECT 1 FROM jobs j
+                      WHERE j.endpoint_id = e.id
+                        AND j.state = 'queued' AND j.run_at <= now())
+        ORDER BY e.last_claimed_at NULLS FIRST
+        LIMIT 1
+        FOR NO KEY UPDATE OF e SKIP LOCKED
+        """
+    )
+    return await cur.fetchone()
+
+
+async def take_job(conn, endpoint_id, worker_id):
+    """Take the endpoint's job that has been due the longest.
+
+    Finishing a job locks the job and then its endpoint, the opposite order from
+    claiming. SKIP LOCKED is what prevents a deadlock: we never wait for a job here.
+    """
+    cur = await conn.execute(
+        """
+        UPDATE jobs
+        SET state = 'running',
+            attempt = attempt + 1,
+            worker_id = %(worker_id)s,
+            lease_expires_at = now() + make_interval(secs => %(lease_seconds)s)
+        WHERE id = (
+          SELECT id FROM jobs
+          WHERE endpoint_id = %(endpoint_id)s
+            AND state = 'queued' AND run_at <= now()
+          ORDER BY run_at
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING *
+        """,
+        {
+            "endpoint_id": endpoint_id,
+            "worker_id": worker_id,
+            "lease_seconds": config.LEASE_SECONDS,
+        },
+    )
+    return await cur.fetchone()
 
 
 async def finish_job(conn, job, result, new_state, failure_increment, delay_seconds):
@@ -111,7 +174,7 @@ async def finish_job(conn, job, result, new_state, failure_increment, delay_seco
 
     Returns False if this attempt no longer owns the job. That happens when a worker
     froze for so long that its lease expired and the reaper took the job away. Then the
-    job is left alone, and only the late status is saved, for debugging.
+    job and its endpoint are left alone, and only the late status is saved, for debugging.
     """
     async with conn.transaction():
         cur = await conn.execute(
@@ -153,6 +216,11 @@ async def finish_job(conn, job, result, new_state, failure_increment, delay_seco
             )
             return False
 
+        # We moved the job out of `running`, so we give its place at the endpoint back.
+        await conn.execute(
+            "UPDATE endpoints SET in_flight = in_flight - 1 WHERE id = %(id)s",
+            {"id": job["endpoint_id"]},
+        )
         await conn.execute(
             """
             UPDATE attempts

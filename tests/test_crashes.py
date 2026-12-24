@@ -1,9 +1,11 @@
 """What happens to a job when its worker is killed or frozen during a delivery."""
 
+import asyncio
 import signal
 
 from holding_server import holding_server
 
+from scheduler import config, queries
 from tools.harness import wait_for
 
 # The worker that gets into trouble has a short lease, so tests need not wait long. Its
@@ -33,6 +35,7 @@ def test_sigkill_with_retry_sends_again(system):
     assert outcomes(job) == ["unknown", "succeeded"]
     assert job["failure_count"] == 1  # so a job that kills workers eventually stops
     assert [(r.event_id, r.attempt) for r in requests] == [(job_id, 1), (job_id, 2)]
+    assert system.in_flight(url) == 0
 
 
 def test_sigkill_with_stop_becomes_unknown(system):
@@ -51,6 +54,7 @@ def test_sigkill_with_stop_becomes_unknown(system):
 
     assert job["state"] == "unknown"
     assert outcomes(job) == ["unknown"]
+    assert system.in_flight(url) == 0
 
 
 def test_late_result_does_not_change_a_final_job(system):
@@ -72,6 +76,7 @@ def test_late_result_does_not_change_a_final_job(system):
     after = system.job(job_id)
     after["attempts"][0]["late_status_code"] = None
     assert after == before
+    assert system.in_flight(url) == 0
 
 
 def test_late_result_does_not_disturb_the_new_owner(system):
@@ -94,9 +99,30 @@ def test_late_result_does_not_disturb_the_new_owner(system):
         during = system.job(job_id)
         during["attempts"][0]["late_status_code"] = None
         assert during == before
+        assert system.in_flight(url) == 1  # the new owner's delivery still counts
 
         requests[1].release.set()
         job = system.wait_until_final(job_id)
 
     assert job["state"] == "succeeded"
     assert outcomes(job) == ["unknown", "succeeded"]
+    assert system.in_flight(url) == 0
+
+
+def test_a_worker_frozen_inside_a_transaction_does_not_block_the_endpoint(system, monkeypatch):
+    monkeypatch.setattr(config, "DATABASE_URL", system.env["DATABASE_URL"])
+    monkeypatch.setattr(config, "IDLE_TRANSACTION_TIMEOUT_SECONDS", 0.5)
+    job_id = system.submit(system.webhook_url, {})["id"]
+
+    async def claim_and_freeze():
+        conn = await queries.connect()
+        try:
+            await conn.execute("BEGIN")
+            assert await queries.pick_endpoint(conn)
+            # We now hold the endpoint's lock and never commit. Postgres must step in.
+            system.start_worker()
+            assert system.wait_until_final(job_id)["state"] == "succeeded"
+        finally:
+            await conn.close()
+
+    asyncio.run(claim_and_freeze())
