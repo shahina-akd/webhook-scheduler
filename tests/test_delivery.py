@@ -12,31 +12,39 @@ def test_job_is_delivered(system, worker):
 
     job = system.wait_until_final(job_id)
     assert job["state"] == "succeeded"
-    assert job["status_code"] == 200
-    assert job["error"] is None
     assert job["finished_at"] is not None
+    [attempt] = job["attempts"]
+    assert attempt["outcome"] == "succeeded"
+    assert attempt["status_code"] == 200
+    assert attempt["error"] is None
+    assert attempt["finished_at"] is not None
 
     # Do not take our database's word for it: check the receiver's own log.
     [entry] = system.received(job_id)
     assert json.loads(entry["body"]) == {"order": 42}
 
 
-def test_closed_port_is_dead_with_an_error(system, worker):
+def test_closed_port_is_retried_then_dead(system, worker):
     job_id = system.submit(f"http://127.0.0.1:{free_port()}/webhook", {})["id"]
 
     job = system.wait_until_final(job_id)
     assert job["state"] == "dead"
-    assert job["status_code"] is None
-    assert job["error"].startswith("ConnectError: ")
+    assert len(job["attempts"]) == job["failure_count"] == job["max_failures"] == 8
+    for attempt in job["attempts"]:
+        assert attempt["outcome"] == "failed"
+        assert attempt["status_code"] is None
+        assert attempt["error"].startswith("ConnectError: ")
 
 
-def test_non_2xx_is_dead(system, worker):
+def test_rejection_is_dead_at_once(system, worker):
     job_id = system.submit(system.webhook_url + "/nowhere", {})["id"]
 
     job = system.wait_until_final(job_id)
     assert job["state"] == "dead"
-    assert job["status_code"] == 404
-    assert job["error"] == "receiver returned 404"
+    [attempt] = job["attempts"]
+    assert attempt["outcome"] == "failed"
+    assert attempt["status_code"] == 404
+    assert attempt["error"] == "receiver returned 404"
     assert len(system.received(job_id)) == 1
 
 
@@ -82,6 +90,6 @@ def test_time_limit_covers_the_whole_request(system, worker):
         started = time.monotonic()
 
         job = system.wait_until_final(job_id)
-        assert job["state"] == "dead"
-        assert job["error"] == "timed out after 1s"
+        assert job["state"] == "unknown"
+        assert job["attempts"][0]["error"] == "timed out after 1s"
         assert time.monotonic() - started < 3

@@ -7,7 +7,9 @@ Stop with SIGTERM or Ctrl-C: it stops claiming, finishes its current jobs, and e
 import asyncio
 import logging
 import random
+import secrets
 import signal
+import socket
 
 import httpx
 
@@ -15,6 +17,31 @@ from scheduler import config, queries
 from scheduler.delivery import deliver
 
 log = logging.getLogger("worker")
+
+# Unique per process start, so a restarted worker is never mistaken for its old self.
+WORKER_ID = f"{socket.gethostname()}-{secrets.token_hex(4)}"
+
+
+def decide(job, result):
+    """What happens to the job now? Returns (new_state, failure_increment, delay_seconds)."""
+    if result.outcome == "succeeded":
+        return "succeeded", 0, 0
+    if result.outcome == "unknown" and job["on_unknown"] == "stop":
+        return "unknown", 0, 0
+    if not result.can_retry:
+        return "dead", 0, 0
+
+    failures = job["failure_count"] + 1
+    if failures >= job["max_failures"]:
+        return "dead", 1, 0
+    return "queued", 1, max(backoff(failures), result.retry_after)
+
+
+def backoff(failures):
+    """Doubles with every failure. Jitter keeps jobs that failed together from all
+    coming back together."""
+    delay = config.BACKOFF_BASE_SECONDS * 2 ** (failures - 1)
+    return min(config.BACKOFF_MAX_SECONDS, delay) * random.uniform(0.5, 1)
 
 
 async def run_slot(client, stop):
@@ -24,16 +51,18 @@ async def run_slot(client, stop):
         while not stop.is_set():
             # The claim has committed when claim_job returns, so no transaction is open
             # while we wait for the receiver.
-            job = await queries.claim_job(conn)
+            job = await queries.claim_job(conn, WORKER_ID)
             if job is None:
                 await idle(stop)
                 continue
 
             result = await deliver(client, job)
-            await queries.finish_job(
-                conn, job["id"], result.state, result.status_code, result.error
+            new_state, failure_increment, delay = decide(job, result)
+            await queries.finish_job(conn, job, result, new_state, failure_increment, delay)
+            log.info(
+                "job %s attempt %d %s, now %s %s",
+                job["id"], job["attempt"], result.outcome, new_state, result.error or "",
             )
-            log.info("job %s %s %s", job["id"], result.state, result.error or "")
 
 
 async def idle(stop):
@@ -55,7 +84,7 @@ async def run():
     async with httpx.AsyncClient() as client, asyncio.TaskGroup() as slots:
         for _ in range(config.WORKER_SLOTS):
             slots.create_task(run_slot(client, stop))
-        log.info("worker started with %d slots", config.WORKER_SLOTS)
+        log.info("worker %s started with %d slots", WORKER_ID, config.WORKER_SLOTS)
     log.info("worker stopped")
 
 

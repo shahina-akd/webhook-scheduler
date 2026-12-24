@@ -73,3 +73,12 @@ reject it with `409` rather than hide it.
 ## 13. The reaper runs inside every worker
 **Why:** there is no extra process to deploy, and no single reaper whose death stops
 recovery. `SKIP LOCKED` makes running several safe.
+
+## 14. A separate, shorter limit on connecting
+**Why:** the design treats "could not connect" as a known failure, which is safe to
+retry. With only the 10-second limit on the whole request, an unreachable host used up
+all of it and became `unknown`, so a `stop` job ended without ever being sent.
+**How:** 4 seconds to connect. `httpx` applies it to the TCP connection and the TLS
+handshake separately, so together they still fit within 10 seconds.
+**Cost:** a receiver that needs longer than 4 seconds to accept a connection counts as
+down.

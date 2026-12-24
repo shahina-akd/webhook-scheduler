@@ -1,38 +1,72 @@
 """A test receiver that keeps its own record of what arrived.
 
-POST /webhook returns 200. Any other path returns 404. Every POST is appended to the
-log file as one JSON line, so tests can compare it with what our database claims.
+POST /webhook returns 200. Any other path returns 404. The query string of the webhook
+URL can ask for trouble:
+
+  ?status=500           answer with this status
+  ?stall=15             wait this many seconds before answering
+  ?close=1              close the connection without answering
+  &times=2              misbehave for each event's first 2 requests, then return 200
+  &retry_after=30       add a Retry-After header while misbehaving
+
+To test a refused connection, use a port where nothing is listening.
+
+Every POST is appended to the log file as one JSON line, so tests can compare it with
+what our database claims.
 
 Run with: python -m tools.receiver [--port 9000] [--log receiver.log]
 """
 
 import argparse
 import json
+import threading
+import time
+from collections import Counter
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl, urlsplit
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        status = 200 if self.path == "/webhook" else 404
+        event_id = self.headers.get("X-Event-Id")
+        url = urlsplit(self.path)
+
+        options = dict(parse_qsl(url.query))
+        if self.server.count_request(event_id) > int(options.get("times", 10**9)):
+            options = {}  # done misbehaving
+
+        if "close" in options:
+            status = None
+        elif url.path != "/webhook":
+            status = 404
+        else:
+            status = int(options.get("status", 200))
 
         # Log before answering: once the sender sees a response, the line is there.
-        line = json.dumps(
+        self.server.record(
             {
                 "time": datetime.now(timezone.utc).isoformat(),
-                "event_id": self.headers.get("X-Event-Id"),
+                "event_id": event_id,
+                "attempt": int(self.headers.get("X-Attempt", 0)),
                 "status": status,
                 "body": body.decode(errors="replace"),
             }
         )
-        with open(self.server.log_path, "a") as log_file:
-            log_file.write(line + "\n")
-        print(line, flush=True)
 
-        self.send_response(status)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        time.sleep(float(options.get("stall", 0)))
+        if status is None:
+            self.close_connection = True
+            return
+        try:
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            if "retry_after" in options:
+                self.send_header("Retry-After", options["retry_after"])
+            self.end_headers()
+        except ConnectionError:
+            pass  # the sender gave up while we stalled
 
     def log_message(self, *args):
         pass  # we print our own line
@@ -42,6 +76,23 @@ class Server(ThreadingHTTPServer):
     # The default backlog of 5 refuses connections when many workers send at once.
     request_queue_size = 128
 
+    def __init__(self, address, log_path):
+        super().__init__(address, Handler)
+        self.log_path = log_path
+        self.lock = threading.Lock()
+        self.requests_per_event = Counter()
+
+    def count_request(self, event_id):
+        with self.lock:
+            self.requests_per_event[event_id] += 1
+            return self.requests_per_event[event_id]
+
+    def record(self, entry):
+        line = json.dumps(entry)
+        with self.lock, open(self.log_path, "a") as log_file:
+            log_file.write(line + "\n")
+        print(line, flush=True)
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -49,8 +100,7 @@ def main():
     parser.add_argument("--log", default="receiver.log")
     args = parser.parse_args()
 
-    server = Server(("127.0.0.1", args.port), Handler)
-    server.log_path = args.log
+    server = Server(("127.0.0.1", args.port), args.log)
     print(f"receiving on http://127.0.0.1:{args.port}/webhook", flush=True)
     try:
         server.serve_forever()

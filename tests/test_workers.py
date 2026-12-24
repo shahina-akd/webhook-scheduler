@@ -69,7 +69,7 @@ def test_graceful_shutdown_loses_nothing(system, monkeypatch, sig):
         assert worker.wait(timeout=10) == 0
 
     held = system.job(held_id)
-    assert held["state"] == "succeeded", held["error"]
+    assert held["state"] == "succeeded", held["attempts"]
     assert arrived == [held_id]
     # The stopping worker did not claim new work. The next worker picks it up.
     assert system.job(waiting_id)["state"] == "queued"

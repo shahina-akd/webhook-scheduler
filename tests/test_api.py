@@ -21,13 +21,15 @@ def test_unknown_job_is_404(system):
 @pytest.mark.parametrize(
     "body",
     [
-        '{"payload": {}}',
-        '{"url": "not a url", "payload": {}}',
-        '{"url": "ftp://example.com", "payload": {}}',
-        '{"url": "http://127.0.0.1"}',
+        '{"payload": {}, "on_unknown": "stop"}',
+        '{"url": "not a url", "payload": {}, "on_unknown": "stop"}',
+        '{"url": "ftp://example.com", "payload": {}, "on_unknown": "stop"}',
+        '{"url": "http://127.0.0.1", "on_unknown": "stop"}',
+        '{"url": "http://127.0.0.1", "payload": {}}',
+        '{"url": "http://127.0.0.1", "payload": {}, "on_unknown": "maybe"}',
         # Valid to Python's JSON parser, but not storable as jsonb.
-        '{"url": "http://127.0.0.1", "payload": NaN}',
-        '{"url": "http://127.0.0.1", "payload": "\\u0000"}',
+        '{"url": "http://127.0.0.1", "payload": NaN, "on_unknown": "stop"}',
+        '{"url": "http://127.0.0.1", "payload": "\\u0000", "on_unknown": "stop"}',
     ],
 )
 def test_bad_submissions_are_rejected(system, body):
@@ -41,7 +43,7 @@ def test_bad_submissions_are_rejected(system, body):
 
 @pytest.mark.parametrize("headers", [{}, {"Idempotency-Key": ""}, {"Idempotency-Key": "x" * 256}])
 def test_a_usable_idempotency_key_is_required(system, headers):
-    body = {"url": system.webhook_url, "payload": {}}
+    body = {"url": system.webhook_url, "payload": {}, "on_unknown": "stop"}
     assert system.api.post("/jobs", json=body, headers=headers).status_code == 422
 
 
@@ -59,7 +61,8 @@ def test_same_key_with_a_different_request_is_409(system):
 
     assert system.post_job(system.webhook_url, {"a": 2}, key="k").status_code == 409
     assert system.post_job(system.webhook_url + "/x", {"a": 1}, key="k").status_code == 409
-    assert system.job(original["id"]) == original
+    assert system.post_job(system.webhook_url, {"a": 1}, "retry", key="k").status_code == 409
+    assert system.job(original["id"]) == original | {"attempts": []}
 
 
 def test_simultaneous_submissions_create_one_job(system):

@@ -201,6 +201,9 @@ Commit before sending anything.
 Wrap the entire request in `asyncio.timeout(10)`. `httpx` timeouts apply to each phase
 separately, so they don't limit the total. Do not follow redirects.
 
+Connecting has its own shorter limit of 4 seconds. Without it, the 10-second limit would
+always fire first, and an unreachable host would look `unknown` instead of `failed`.
+
 **Headers:** `X-Event-Id` (the job ID, the same on every attempt), `X-Event-Created`,
 `X-Attempt`, and `X-Signature` (HMAC-SHA256 over the timestamp and the exact body bytes
 sent).
@@ -226,7 +229,8 @@ A retry adds 1 to `failure_count`. If that reaches `max_failures`, the job becom
 
 **Backoff:** `min(3600, 5 * 2^(failure_count - 1))` seconds, multiplied by a random
 number between 0.5 and 1, where `failure_count` includes this failure. On a 429, wait at
-least as long as `Retry-After` says. After a failed test send, wait one test interval.
+least as long as `Retry-After` says, up to 3 days, when the job would expire anyway.
+After a failed test send, wait one test interval.
 
 ## 7. Recording the result
 
@@ -374,6 +378,7 @@ healthy --5 "down" results in a row--> paused --test due--> testing
 | Setting | Value | Why |
 |---|---|---|
 | Request limit | 10 s | Bounds how long a slot is held |
+| Connect limit | 4 s | Tells "could not connect" apart from "no answer" |
 | Lease | 30 s | Comfortably longer than the request limit |
 | Reaper interval | 5 s | Recovery within about 35 s |
 | Idle polling | 1 s, with jitter | Simple, with acceptable delay |

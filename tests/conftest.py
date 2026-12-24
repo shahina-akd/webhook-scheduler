@@ -20,7 +20,8 @@ from psycopg.conninfo import make_conninfo
 from scheduler import config
 
 ROOT = Path(__file__).parent.parent
-TEST_DB = "scheduler_test"
+# Override this to run parts of the suite at the same time.
+TEST_DB = os.environ.get("TEST_DB", "scheduler_test")
 
 
 def free_port():
@@ -56,15 +57,15 @@ class System:
     def start_worker(self):
         return self.start("scheduler.worker")
 
-    def post_job(self, url, payload, key=None):
+    def post_job(self, url, payload, on_unknown="stop", key=None):
         return self.api.post(
             "/jobs",
-            json={"url": url, "payload": payload},
+            json={"url": url, "payload": payload, "on_unknown": on_unknown},
             headers={"Idempotency-Key": key or str(uuid.uuid4())},
         )
 
-    def submit(self, url, payload):
-        response = self.post_job(url, payload)
+    def submit(self, url, payload, on_unknown="stop"):
+        response = self.post_job(url, payload, on_unknown)
         assert response.status_code == 202, response.text
         return response.json()
 
@@ -74,7 +75,7 @@ class System:
     def wait_until_final(self, job_id):
         def final():
             job = self.job(job_id)
-            return job if job["state"] in ("succeeded", "dead") else None
+            return job if job["state"] in ("succeeded", "dead", "unknown") else None
 
         return wait_for(final)
 
@@ -102,7 +103,9 @@ def services(tmp_path_factory):
     env = os.environ | {
         "DATABASE_URL": make_conninfo(config.DATABASE_URL, dbname=TEST_DB),
         "REQUEST_TIMEOUT_SECONDS": "1",
+        "CONNECT_TIMEOUT_SECONDS": "0.3",
         "POLL_INTERVAL_SECONDS": "0.05",
+        "BACKOFF_BASE_SECONDS": "0.01",
     }
     receiver_log = tmp_path_factory.mktemp("receiver") / "receiver.log"
     receiver_log.touch()
@@ -125,7 +128,7 @@ def services(tmp_path_factory):
 @pytest.fixture
 def system(services):
     """The shared services with no jobs and no workers. Each test starts its own."""
-    services.db.execute("TRUNCATE jobs")
+    services.db.execute("TRUNCATE jobs, attempts")
     services.receiver_log.write_text("")
     shared = list(services.processes)
     yield services

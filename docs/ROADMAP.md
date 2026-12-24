@@ -1,6 +1,6 @@
 # Roadmap
 
-**Current stage: 3** (not started)
+**Current stage: 4** (not started)
 
 Each stage ends with a working system. Finish and verify one before starting the next.
 `DESIGN.md` describes the end state, so take only what the current stage lists.
@@ -87,17 +87,17 @@ fixes this. Do not patch it early.
 `status_code` and `error` there.
 
 **Build:**
-- [ ] Classify results using the table in DESIGN.md section 6
-- [ ] Exponential backoff with jitter, respecting `Retry-After` on 429
-- [ ] `on_unknown` policy for timeouts
-- [ ] `GET /jobs/{id}` includes the attempt history
-- [ ] The receiver can be told to fail, stall, or refuse connections
+- [x] Classify results using the table in DESIGN.md section 6
+- [x] Exponential backoff with jitter, respecting `Retry-After` on 429
+- [x] `on_unknown` policy for timeouts
+- [x] `GET /jobs/{id}` includes the attempt history
+- [x] The receiver can be told to fail, stall, or refuse connections
 
 **Done when:**
-- [ ] A receiver that returns 500 twice, then 200, ends in `succeeded` with 3 attempts
-- [ ] A job that always fails becomes `dead` after `max_failures`
-- [ ] A timeout with `stop` becomes `unknown` and is not sent again
-- [ ] A timeout with `retry` is sent again with the same event ID
+- [x] A receiver that returns 500 twice, then 200, ends in `succeeded` with 3 attempts
+- [x] A job that always fails becomes `dead` after `max_failures`
+- [x] A timeout with `stop` becomes `unknown` and is not sent again
+- [x] A timeout with `retry` is sent again with the same event ID
 
 ---
 

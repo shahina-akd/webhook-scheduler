@@ -5,7 +5,7 @@ Run with: uvicorn scheduler.api:app --reload
 
 import hashlib
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import psycopg
@@ -20,6 +20,8 @@ app = FastAPI(title="Webhook Scheduler")
 class NewJob(BaseModel):
     url: HttpUrl
     payload: JsonValue
+    # Required, so the client decides on purpose: risk a duplicate, or risk a loss.
+    on_unknown: Literal["retry", "stop"]
 
 
 async def get_conn():
@@ -32,9 +34,10 @@ Conn = Annotated[psycopg.AsyncConnection, Depends(get_conn)]
 IdempotencyKey = Annotated[str, Header(min_length=1, max_length=255)]
 
 
-def hash_request(url, payload):
+def hash_request(url, payload, on_unknown):
     """Sorted keys, so the same JSON object in a different order is the same request."""
-    text = json.dumps({"url": url, "payload": payload}, sort_keys=True)
+    request = {"url": url, "payload": payload, "on_unknown": on_unknown}
+    text = json.dumps(request, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -43,11 +46,11 @@ async def submit_job(
     new_job: NewJob, idempotency_key: IdempotencyKey, response: Response, conn: Conn
 ):
     url = str(new_job.url)
-    request_hash = hash_request(url, new_job.payload)
+    request_hash = hash_request(url, new_job.payload, new_job.on_unknown)
     try:
         # The job is committed before we answer, so a 202 means it is safely stored.
         job, created = await queries.create_job(
-            conn, url, new_job.payload, idempotency_key, request_hash
+            conn, url, new_job.payload, new_job.on_unknown, idempotency_key, request_hash
         )
     except psycopg.DataError as exc:
         # Python accepts some JSON that jsonb cannot store, such as NaN or "\u0000".
@@ -65,4 +68,4 @@ async def read_job(job_id: UUID, conn: Conn):
     job = await queries.get_job(conn, job_id)
     if job is None:
         raise HTTPException(404, "job not found")
-    return job
+    return job | {"attempts": await queries.get_attempts(conn, job_id)}

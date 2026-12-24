@@ -9,6 +9,17 @@ DATABASE_URL = os.environ.get(
 # Limit on one whole webhook request, from connecting to reading the response.
 REQUEST_TIMEOUT_SECONDS = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "10"))
 
+# Limit on connecting. Must be well below the limit above, or we could never tell "could
+# not connect" (safe to retry) from "connected but got no answer" (unknown).
+CONNECT_TIMEOUT_SECONDS = float(os.environ.get("CONNECT_TIMEOUT_SECONDS", "4"))
+
+# The wait after a job's first failure. It doubles with each failure, up to the maximum.
+BACKOFF_BASE_SECONDS = float(os.environ.get("BACKOFF_BASE_SECONDS", "5"))
+BACKOFF_MAX_SECONDS = float(os.environ.get("BACKOFF_MAX_SECONDS", "3600"))
+
+# The longest Retry-After we respect.
+RETRY_AFTER_MAX_SECONDS = float(os.environ.get("RETRY_AFTER_MAX_SECONDS", 3 * 24 * 3600))
+
 # How many jobs one worker process handles at the same time.
 WORKER_SLOTS = int(os.environ.get("WORKER_SLOTS", "10"))
 
