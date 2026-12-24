@@ -1,6 +1,7 @@
 """Settings. Each can be overridden by an environment variable of the same name."""
 
 import os
+import socket
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", "postgresql://scheduler:scheduler@localhost:5432/scheduler"
@@ -41,6 +42,9 @@ PAUSE_AFTER_FAILURES = int(os.environ.get("PAUSE_AFTER_FAILURES", "5"))
 # How long a paused endpoint is left alone between test sends. Must be longer than the
 # lease, so every request from before the pause is settled when the first test goes out.
 TEST_INTERVAL_SECONDS = float(os.environ.get("TEST_INTERVAL_SECONDS", "120"))
+
+# The readable start of a worker's ID. The worker adds a random suffix to make it unique.
+WORKER_LABEL = os.environ.get("WORKER_LABEL", socket.gethostname())
 
 # How many jobs one worker process handles at the same time.
 WORKER_SLOTS = int(os.environ.get("WORKER_SLOTS", "10"))

@@ -50,7 +50,8 @@ migrations/      001_....sql, 002_....sql
 tools/           receiver.py (test receiver), chaos.py (kills and freezes workers),
                  fairness.py (measures a slow customer's effect on a fast one),
                  benchmark.py (throughput, queue delay, recovery time),
-                 harness.py (starts the whole system for the tests and chaos.py)
+                 harness.py (starts the whole system for the tests and the other tools),
+                 control_room/ (a local demo, planned in docs/UI_PLAN.md)
 tests/
 docs/
 ```
@@ -71,6 +72,7 @@ pytest
 python -m tools.chaos            # about a minute, uses its own database
 python -m tools.benchmark        # several minutes, needs a quiet machine
 python -m tools.fairness
+python -m tools.control_room     # runs until Ctrl-C, uses its own database
 ```
 
 ## Rules that must not be broken

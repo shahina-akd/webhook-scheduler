@@ -10,7 +10,6 @@ import logging
 import random
 import secrets
 import signal
-import socket
 
 import httpx
 
@@ -20,7 +19,7 @@ from scheduler.delivery import Result, deliver
 log = logging.getLogger("worker")
 
 # Unique per process start, so a restarted worker is never mistaken for its old self.
-WORKER_ID = f"{socket.gethostname()}-{secrets.token_hex(4)}"
+WORKER_ID = f"{config.WORKER_LABEL}-{secrets.token_hex(4)}"
 
 
 def decide(job, result):

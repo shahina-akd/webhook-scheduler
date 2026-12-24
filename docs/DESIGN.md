@@ -88,8 +88,8 @@ CREATE INDEX jobs_due ON jobs (endpoint_id, run_at) WHERE state = 'queued';
 CREATE INDEX jobs_leases ON jobs (lease_expires_at) WHERE state = 'running';
 ```
 
-`worker_id` must be unique per process start (for example, hostname plus a random
-suffix), so a restarted worker is never mistaken for its old self.
+`worker_id` must be unique per process start (`WORKER_LABEL`, by default the hostname, plus
+a random suffix), so a restarted worker is never mistaken for its old self.
 
 ## 4. API
 
