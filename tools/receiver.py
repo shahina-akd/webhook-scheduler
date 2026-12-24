@@ -38,13 +38,18 @@ class Handler(BaseHTTPRequestHandler):
         pass  # we print our own line
 
 
+class Server(ThreadingHTTPServer):
+    # The default backlog of 5 refuses connections when many workers send at once.
+    request_queue_size = 128
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=9000)
     parser.add_argument("--log", default="receiver.log")
     args = parser.parse_args()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server = Server(("127.0.0.1", args.port), Handler)
     server.log_path = args.log
     print(f"receiving on http://127.0.0.1:{args.port}/webhook", flush=True)
     try:

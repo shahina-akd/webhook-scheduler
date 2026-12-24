@@ -1,4 +1,4 @@
-"""Runs the real system for the tests: Postgres, the API, one worker, and the receiver.
+"""Runs the real system for the tests: Postgres, the API, the receiver, and workers.
 
 Tests use a separate database, so they never touch development data.
 """
@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import httpx
@@ -39,14 +40,31 @@ def wait_for(check, timeout=10):
 
 
 class System:
-    def __init__(self, api_port, receiver_port, receiver_log):
-        self.api = httpx.Client(base_url=f"http://127.0.0.1:{api_port}")
+    def __init__(self, env, api_port, receiver_port, receiver_log):
+        self.env = env
+        self.api = httpx.Client(base_url=f"http://127.0.0.1:{api_port}", timeout=30)
+        self.db = psycopg.connect(env["DATABASE_URL"], autocommit=True)
         self.webhook_url = f"http://127.0.0.1:{receiver_port}/webhook"
         self.receiver_log = receiver_log
-        self.worker = None
+        self.processes = []
+
+    def start(self, *args):
+        process = subprocess.Popen([sys.executable, "-m", *args], cwd=ROOT, env=self.env)
+        self.processes.append(process)
+        return process
+
+    def start_worker(self):
+        return self.start("scheduler.worker")
+
+    def post_job(self, url, payload, key=None):
+        return self.api.post(
+            "/jobs",
+            json={"url": url, "payload": payload},
+            headers={"Idempotency-Key": key or str(uuid.uuid4())},
+        )
 
     def submit(self, url, payload):
-        response = self.api.post("/jobs", json={"url": url, "payload": payload})
+        response = self.post_job(url, payload)
         assert response.status_code == 202, response.text
         return response.json()
 
@@ -60,14 +78,23 @@ class System:
 
         return wait_for(final)
 
-    def received(self, job_id):
-        """What the receiver itself says it got for this job."""
+    def count_by_state(self):
+        return dict(self.db.execute("SELECT state, count(*) FROM jobs GROUP BY state"))
+
+    def received(self, job_id=None):
+        """What the receiver itself says it got, for one job or for all of them."""
         entries = [json.loads(line) for line in self.receiver_log.read_text().splitlines()]
-        return [e for e in entries if e["event_id"] == job_id]
+        return [e for e in entries if job_id in (None, e["event_id"])]
+
+
+def accepts_connections(port):
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
 
 
 @pytest.fixture(scope="session")
-def system(tmp_path_factory):
+def services(tmp_path_factory):
+    """A fresh database, the API, and the receiver, shared by all tests."""
     with psycopg.connect(config.DATABASE_URL, autocommit=True) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)")
         conn.execute(f"CREATE DATABASE {TEST_DB}")
@@ -81,29 +108,38 @@ def system(tmp_path_factory):
     receiver_log.touch()
     api_port, receiver_port = free_port(), free_port()
 
-    processes = []
-
-    def start(*args):
-        process = subprocess.Popen([sys.executable, "-m", *args], cwd=ROOT, env=env)
-        processes.append(process)
-        return process
-
-    def accepts_connections(port):
-        with socket.socket() as s:
-            return s.connect_ex(("127.0.0.1", port)) == 0
-
     subprocess.run([sys.executable, "-m", "scheduler.migrate"], cwd=ROOT, env=env, check=True)
-    system = System(api_port, receiver_port, receiver_log)
+    system = System(env, api_port, receiver_port, receiver_log)
     try:
-        start("uvicorn", "scheduler.api:app", "--port", str(api_port))
-        start("tools.receiver", "--port", str(receiver_port), "--log", str(receiver_log))
-        system.worker = start("scheduler.worker")
+        system.start("uvicorn", "scheduler.api:app", "--port", str(api_port), "--no-access-log")
+        system.start("tools.receiver", "--port", str(receiver_port), "--log", str(receiver_log))
         wait_for(lambda: accepts_connections(api_port))
         wait_for(lambda: accepts_connections(receiver_port))
         yield system
     finally:
         system.api.close()
-        for process in processes:
-            process.terminate()
-        for process in processes:
-            process.wait(timeout=10)
+        system.db.close()
+        stop_all(system.processes)
+
+
+@pytest.fixture
+def system(services):
+    """The shared services with no jobs and no workers. Each test starts its own."""
+    services.db.execute("TRUNCATE jobs")
+    services.receiver_log.write_text("")
+    shared = list(services.processes)
+    yield services
+    stop_all(services.processes[len(shared):])
+    services.processes = shared
+
+
+@pytest.fixture
+def worker(system):
+    return system.start_worker()
+
+
+def stop_all(processes):
+    for process in processes:
+        process.kill()
+    for process in processes:
+        process.wait(timeout=10)

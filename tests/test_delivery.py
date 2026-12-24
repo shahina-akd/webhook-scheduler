@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from conftest import free_port, wait_for
 
 
-def test_job_is_delivered(system):
+def test_job_is_delivered(system, worker):
     job_id = system.submit(system.webhook_url, {"order": 42})["id"]
 
     job = system.wait_until_final(job_id)
@@ -21,7 +21,7 @@ def test_job_is_delivered(system):
     assert json.loads(entry["body"]) == {"order": 42}
 
 
-def test_closed_port_is_dead_with_an_error(system):
+def test_closed_port_is_dead_with_an_error(system, worker):
     job_id = system.submit(f"http://127.0.0.1:{free_port()}/webhook", {})["id"]
 
     job = system.wait_until_final(job_id)
@@ -30,7 +30,7 @@ def test_closed_port_is_dead_with_an_error(system):
     assert job["error"].startswith("ConnectError: ")
 
 
-def test_non_2xx_is_dead(system):
+def test_non_2xx_is_dead(system, worker):
     job_id = system.submit(system.webhook_url + "/nowhere", {})["id"]
 
     job = system.wait_until_final(job_id)
@@ -40,13 +40,13 @@ def test_non_2xx_is_dead(system):
     assert len(system.received(job_id)) == 1
 
 
-def test_worker_keeps_running_after_a_failed_job(system):
+def test_worker_keeps_running_after_a_failed_job(system, worker):
     bad_id = system.submit(f"http://127.0.0.1:{free_port()}/webhook", {})["id"]
     good_id = system.submit(system.webhook_url, {})["id"]
 
     assert system.wait_until_final(bad_id)["state"] == "dead"
     assert system.wait_until_final(good_id)["state"] == "succeeded"
-    assert system.worker.poll() is None
+    assert worker.poll() is None
 
 
 @contextmanager
@@ -73,7 +73,7 @@ def trickling_server():
         server.close()
 
 
-def test_time_limit_covers_the_whole_request(system):
+def test_time_limit_covers_the_whole_request(system, worker):
     with trickling_server() as url:
         job_id = system.submit(url, {})["id"]
 

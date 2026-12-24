@@ -1,6 +1,6 @@
 # Roadmap
 
-**Current stage: 2** (not started)
+**Current stage: 3** (not started)
 
 Each stage ends with a working system. Finish and verify one before starting the next.
 `DESIGN.md` describes the end state, so take only what the current stage lists.
@@ -65,16 +65,16 @@ fixes this. Do not patch it early.
 **Schema:** add `idempotency_key` (unique) and `request_hash`.
 
 **Build:**
-- [ ] Claim with `FOR UPDATE SKIP LOCKED`
-- [ ] Each worker process runs several slots (default 10) as `asyncio` tasks
-- [ ] `Idempotency-Key` header with the rules in DESIGN.md section 4
-- [ ] Graceful shutdown: on `SIGTERM`, stop claiming, finish current jobs, exit
+- [x] Claim with `FOR UPDATE SKIP LOCKED`
+- [x] Each worker process runs several slots (default 10) as `asyncio` tasks
+- [x] `Idempotency-Key` header with the rules in DESIGN.md section 4
+- [x] Graceful shutdown: on `SIGTERM`, stop claiming, finish current jobs, exit
 
 **Done when:**
-- [ ] 4 worker processes finish 1,000 jobs and the receiver sees each event ID once
-- [ ] 20 simultaneous submissions with the same key create one job
-- [ ] The same key with a different body returns `409`
-- [ ] `SIGTERM` during a delivery loses nothing
+- [x] 4 worker processes finish 1,000 jobs and the receiver sees each event ID once
+- [x] 20 simultaneous submissions with the same key create one job
+- [x] The same key with a different body returns `409`
+- [x] `SIGTERM` during a delivery loses nothing
 
 ---
 

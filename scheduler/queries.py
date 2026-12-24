@@ -17,12 +17,28 @@ async def connect():
     )
 
 
-async def create_job(conn, url, payload):
+async def create_job(conn, url, payload, key, request_hash):
+    """Insert a job, or find the one that already has this key.
+
+    Returns (job, created). Inserting first lets the unique constraint decide between
+    simultaneous requests. Checking first would let two of them both see "no such key".
+    """
     cur = await conn.execute(
-        "INSERT INTO jobs (url, payload) VALUES (%(url)s, %(payload)s) RETURNING *",
-        {"url": url, "payload": Jsonb(payload)},
+        """
+        INSERT INTO jobs (url, payload, idempotency_key, request_hash)
+        VALUES (%(url)s, %(payload)s, %(key)s, %(hash)s)
+        ON CONFLICT (idempotency_key) DO NOTHING
+        RETURNING *
+        """,
+        {"url": url, "payload": Jsonb(payload), "key": key, "hash": request_hash},
     )
-    return await cur.fetchone()
+    if job := await cur.fetchone():
+        return job, True
+
+    cur = await conn.execute(
+        "SELECT * FROM jobs WHERE idempotency_key = %(key)s", {"key": key}
+    )
+    return await cur.fetchone(), False
 
 
 async def get_job(conn, job_id):
@@ -33,7 +49,8 @@ async def get_job(conn, job_id):
 async def claim_job(conn):
     """Mark the oldest queued job as running and return it, or None if there is none.
 
-    Safe for one worker only. Stage 2 adds the locking that several workers need.
+    FOR UPDATE locks the row while we change it, so nobody else can claim it. SKIP
+    LOCKED makes other workers take the next job instead of waiting for this one.
     """
     cur = await conn.execute(
         """
@@ -44,6 +61,7 @@ async def claim_job(conn):
           WHERE state = 'queued'
           ORDER BY created_at
           LIMIT 1
+          FOR UPDATE SKIP LOCKED
         )
         RETURNING *
         """
